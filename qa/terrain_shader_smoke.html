@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Iron Theater – terrain GPU smoke test</title><link rel="icon" href="data:,">
+<script type="importmap">{"imports":{"three":"../vendor/three/three.module.min.js"}}</script>
+<body style="background:#222;color:white;font:16px sans-serif"><p id="result">Testing terrain shader…</p>
+<script type="module">
+import * as THREE from 'three';
+import { attachTerrainMaterial } from '../demo/terrain-material.js';
+import { PROFILES } from '../demo/render-quality.js';
+import { makeContactTexture,createContactShadow,projectContactShadow } from '../demo/contact-shadow.js';
+
+function tex(r,g,b,srgb=false) {
+  const values=new Uint8Array([r,g,b,255, r,g,b,255, r,g,b,255, r,g,b,255]);
+  const t=new THREE.DataTexture(values,2,2);
+  t.wrapS=t.wrapT=THREE.RepeatWrapping;
+  t.magFilter=t.minFilter=THREE.LinearFilter;
+  if(srgb)t.colorSpace=THREE.SRGBColorSpace;
+  t.needsUpdate=true; return t;
+}
+try {
+  const renderer=new THREE.WebGLRenderer({preserveDrawingBuffer:true,antialias:false});
+  renderer.setSize(320,220);
+  renderer.toneMapping=THREE.ACESFilmicToneMapping;
+  renderer.shadowMap.enabled=true;
+  const scene=new THREE.Scene();scene.background=new THREE.Color(0x243448);
+  scene.add(new THREE.HemisphereLight(0xffffff,0x776655,1.3));
+  const sun=new THREE.DirectionalLight(0xffe6ce,3);
+  sun.position.set(6,10,5); sun.castShadow=true;scene.add(sun);
+  const camera=new THREE.PerspectiveCamera(42,320/220,0.1,100);
+  camera.position.set(4,8,11);camera.lookAt(0,0,0);
+  const grass=tex(92,126,60,true), forest=tex(60,79,37,true), cobble=tex(155,146,137,true),mud=tex(106,75,47,true),rock=tex(130,123,100,true);
+  const norm=tex(139,122,250), norm2=tex(117,145,250), arm=tex(240,175,0);
+  const textures={grassD:grass,forestD:forest,cobbleD:cobble,mudD:mud,rockD:rock,grassN:norm,cobbleN:norm2,grassA:arm,forestA:arm,cobbleA:arm,mudA:arm,rockA:arm};
+  const geometry=new THREE.PlaneGeometry(10,10,30,30);geometry.rotateX(-Math.PI/2);
+  const pos=geometry.attributes.position;
+  const splat=new Float32Array(pos.count*4);
+  for(let i=0;i<pos.count;i++){
+    const x=pos.getX(i),z=pos.getZ(i);
+    splat[i*4]=Math.max(0,1-Math.abs(x)*0.7);
+    splat[i*4+1]=Math.max(0,1-Math.abs(z-2)*0.7)*0.6;
+    splat[i*4+2]=Math.max(0,(x-1)*0.25);
+    splat[i*4+3]=Math.max(0,(-x-1)*0.2);
+  }
+  geometry.setAttribute('aSplat',new THREE.BufferAttribute(splat,4));
+  const mesh=new THREE.Mesh(geometry);mesh.receiveShadow=true;scene.add(mesh);
+  const ct=makeContactTexture(),contact=createContactShadow(ct,0.45,0.7,1.2);
+  projectContactShadow(contact,1,1,0.6,()=>0);scene.add(contact.mesh);
+  const cube=new THREE.Mesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color:0x696b60}));
+  cube.position.set(1,0.5,1);cube.castShadow=true;scene.add(cube);
+  document.body.append(renderer.domElement);
+  const gl=renderer.getContext(), results={};
+  for(const [name,profile] of Object.entries(PROFILES)){
+    if(mesh.material) mesh.material.dispose();
+    mesh.material=attachTerrainMaterial(new THREE.MeshStandardMaterial({color:0xffffff,roughness:0.9,metalness:0}), textures,profile);
+    renderer.render(scene,camera);
+    const pixels=new Uint8Array(320*220*4);gl.readPixels(0,0,320,220,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+    const colors=new Set();let sum=0;
+    for(let i=0;i<pixels.length;i+=4){colors.add((pixels[i]<<16)|(pixels[i+1]<<8)|pixels[i+2]);sum+=pixels[i]+pixels[i+1]+pixels[i+2];}
+    if(colors.size<30||sum===0||gl.getError()!==gl.NO_ERROR)throw new Error(name+' output blank, uniform or invalid');
+    results[name]={colors:colors.size,sum};
+  }
+  if(results.desktop.sum===results.mobile.sum)throw new Error('ARM and mobile render unexpectedly identical');
+  window.__TERRAIN_SMOKE__={ok:true,three:THREE.REVISION,results};
+  document.getElementById('result').textContent=JSON.stringify(window.__TERRAIN_SMOKE__);
+}catch(error){console.error(error);window.__TERRAIN_SMOKE__={ok:false,error:String(error)};document.getElementById('result').textContent=String(error);}
+</script></body></html>

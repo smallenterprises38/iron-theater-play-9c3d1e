@@ -33,7 +33,16 @@
       <span>IRON THEATER</span>
       <span class="brand-tag">3D ENGINE DEMO</span>
     </div>
-    <div id="stats-pill">Loading...</div>
+    <div id="render-controls">
+      <div id="stats-pill" aria-live="off">Loading...</div>
+      <label class="quality-label" for="quality-select">Quality</label>
+      <select id="quality-select" aria-label="Graphics quality">
+        <option value="auto">Auto</option>
+        <option value="desktop">Desktop</option>
+        <option value="balanced">Balanced</option>
+        <option value="mobile">Mobile</option>
+      </select>
+    </div>
   </div>
 
   <div id="hud-bottom">

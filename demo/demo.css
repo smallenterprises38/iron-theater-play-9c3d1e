@@ -103,3 +103,26 @@ canvas { display: block; width: 100%; height: 100%; }
 }
 #btn-salvo:hover { background: linear-gradient(180deg, #ba4a2d, #8a321b); }
 #btn-audio.muted { opacity: 0.72; }
+
+/* The existing controls and view presets are unchanged. Quality reloads
+   the scene with a fixed memory/render budget. */
+#render-controls {
+  display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center;
+  gap:6px; pointer-events:auto;
+}
+.quality-label { font-size:11px; color:#e8e0d2; text-shadow:0 1px 3px #151310; }
+#quality-select {
+  color:#e8e0d2; border:1px solid rgba(196,168,122,.35);
+  background:#26221e; border-radius:4px; padding:6px 8px; font-size:11px;
+}
+#quality-select:focus-visible { outline:2px solid #d9b066; outline-offset:2px; }
+@media (max-width: 720px) {
+  #hud-top { top:max(9px, env(safe-area-inset-top)); left:9px; right:9px; gap:8px; align-items:flex-start; }
+  .brand { padding:7px; font-size:10px; white-space:nowrap; }
+  .brand-tag { display:none; }
+  #render-controls { flex:1; gap:4px; }
+  #stats-pill { font-size:10px; padding:5px 6px; white-space:nowrap; }
+  .quality-label { font-size:10px; }
+  #hud-bottom { bottom:max(10px, env(safe-area-inset-bottom)); width:max-content; max-width:96vw; gap:5px; }
+  .cam-btn, .act-btn { padding:8px 9px; font-size:10px; }
+}

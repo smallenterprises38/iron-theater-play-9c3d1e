@@ -8,12 +8,39 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { PROFILES, resolveQuality, renderPixelRatio, shadowMapSize, terrainAxis, particleSlot, makeRandom } from './render-quality.js';
+import { attachTerrainMaterial } from './terrain-material.js';
+import { makeContactTexture, createContactShadow, projectContactShadow } from './contact-shadow.js';
 
 const wrap = document.getElementById('canvas-wrap');
 const loaderEl = document.getElementById('loader');
 const loaderBar = document.getElementById('loader-bar');
 const loaderStatus = document.getElementById('loader-status');
 const statsPill = document.getElementById('stats-pill');
+const params = new URLSearchParams(location.search);
+const requestedQuality = params.get('quality') || 'auto';
+const qualityKey = resolveQuality(requestedQuality, {
+  coarse: matchMedia('(pointer: coarse)').matches,
+  touchPoints: navigator.maxTouchPoints || 0,
+  phoneUA: /iPhone|iPad|Android/i.test(navigator.userAgent),
+  deviceMemory: navigator.deviceMemory, width: window.innerWidth,
+});
+const quality = PROFILES[qualityKey];
+const rawSeed = params.get('seed');
+const seedNumber = rawSeed === null || rawSeed.trim() === '' ? 2026 : Number(rawSeed);
+const seed = Number.isInteger(seedNumber) && seedNumber >= 0 && seedNumber <= 0xffffffff ? seedNumber : 2026;
+const random = makeRandom(seed);
+const detailCount = n => Math.max(1, Math.round(n * quality.particleScale));
+const qualitySelect = document.getElementById('quality-select');
+if (qualitySelect) {
+  qualitySelect.value = Object.hasOwn(PROFILES, requestedQuality) ? requestedQuality : 'auto';
+  qualitySelect.addEventListener('change', () => {
+    const url = new URL(location.href);
+    if (qualitySelect.value === 'auto') url.searchParams.delete('quality');
+    else url.searchParams.set('quality', qualitySelect.value);
+    location.assign(url.href);
+  });
+}
 
 function setProgress(pct, msg) {
   loaderBar.style.width = Math.min(100, Math.max(4, pct)) + '%';
@@ -24,20 +51,21 @@ function setProgress(pct, msg) {
 // 1. RENDERER, SCENE, CAMERA, POST-PROCESSING (GTAO + Subtle Bloom + ACES)
 // ============================================================================
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', stencil: false });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+let pixelRatio = renderPixelRatio(window.innerWidth, window.innerHeight, window.devicePixelRatio, quality);
+renderer.setPixelRatio(pixelRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.shadowMap.autoUpdate = false;
 renderer.shadowMap.needsUpdate = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.18;
+renderer.toneMappingExposure = 1.06;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 wrap.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x9b9282);
-scene.fog = new THREE.FogExp2(0xa89d8a, 0.0044);
+scene.background = new THREE.Color(0xacb5b4);
+scene.fog = new THREE.FogExp2(0xacb5b4, 0.0062);
 
 const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.25, 320);
 camera.position.set(-20.5, 22.0, 22.5);
@@ -51,54 +79,74 @@ controls.maxDistance = 68;
 controls.target.set(1.5, 1.2, -1.0);
 
 const vfxScene = new THREE.Scene();
-const composer = new EffectComposer(renderer);
-const mainRenderPass = new RenderPass(scene, camera);
-composer.addPass(mainRenderPass);
-
-const gtaoPass = new GTAOPass(scene, camera, window.innerWidth, window.innerHeight);
-gtaoPass.output = GTAOPass.OUTPUT.Default;
-gtaoPass.updateGtaoMaterial({
-  radius: 0.55,
-  distanceExponent: 1.9,
-  thickness: 1.25,
-  scale: 1.0,
-  samples: 16,
-  distanceFallOff: 1.0,
-  screenSpaceRadius: false,
-});
-gtaoPass.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 4, radiusExponent: 2, rings: 2, samples: 16 });
-gtaoPass.blendIntensity = 0.74;
-composer.addPass(gtaoPass);
-
-const vfxRenderPass = new RenderPass(vfxScene, camera);
-vfxRenderPass.clear = false;
-vfxRenderPass.clearDepth = false;
-composer.addPass(vfxRenderPass);
-
-const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.20, 0.38, 1.12);
-composer.addPass(bloomPass);
-composer.addPass(new OutputPass());
+vfxScene.fog = scene.fog;
+const hdrBuffers = renderer.extensions.has('EXT_color_buffer_float');
+const useAO = quality.ao && hdrBuffers;
+const useBloom = quality.bloom && hdrBuffers;
+let composer = null, gtaoPass = null;
+if (useAO || useBloom) {
+  composer = new EffectComposer(renderer);
+  composer.setPixelRatio(pixelRatio);
+  composer.addPass(new RenderPass(scene, camera));
+  if (useAO) {
+    gtaoPass = new GTAOPass(scene, camera, window.innerWidth, window.innerHeight);
+    gtaoPass.output = GTAOPass.OUTPUT.Default;
+    gtaoPass.updateGtaoMaterial({
+      radius: 0.65, distanceExponent: 1.8, thickness: 1.05, scale: 1.0,
+      samples: quality.aoSamples, distanceFallOff: 1.0, screenSpaceRadius: false,
+    });
+    gtaoPass.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 4,
+      radiusExponent: 2, rings: 2, samples: quality.aoSamples });
+    gtaoPass.blendIntensity = 0.60;
+    composer.addPass(gtaoPass);
+  }
+  const vfxPass = new RenderPass(vfxScene, camera);
+  vfxPass.clear = false;
+  vfxPass.clearDepth = false;
+  composer.addPass(vfxPass);
+  if (useBloom) composer.addPass(new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.16, 0.40, 1.2));
+  composer.addPass(new OutputPass());
+  // Composer alone owns the physical-pixel size of every pass.
+  composer.setSize(window.innerWidth, window.innerHeight);
+}
+// Accumulate draw calls across all passes; do not report only the final quad.
+renderer.info.autoReset = false;
+let renderCalls = 0, renderTriangles = 0;
+function renderFrame() {
+  renderer.info.reset();
+  if (composer) composer.render();
+  else {
+    renderer.autoClear = true;
+    renderer.render(scene, camera);
+    renderer.autoClear = false;
+    renderer.render(vfxScene, camera);
+    renderer.autoClear = true;
+  }
+  renderCalls = renderer.info.render.calls;
+  renderTriangles = renderer.info.render.triangles;
+}
 
 // ============================================================================
 // 2. DRAMATIC LOW-ANGLE EUROPEAN LATE-AFTERNOON SUNLIGHT & 4096 SHADOWS
 // ============================================================================
-const sun = new THREE.DirectionalLight(0xffe9c2, 4.35);
-sun.position.set(46, 30, 26); // Low-angle warm sun -> long crisp CoH3 / Sudden Strike 4 shadows
+const sun = new THREE.DirectionalLight(0xfff0d7, 3.45);
+sun.position.set(46, 34, 26); // Low-angle warm sun -> long crisp CoH3 / Sudden Strike 4 shadows
 sun.castShadow = true;
-sun.shadow.mapSize.set(4096, 4096);
+const shadowSize = shadowMapSize(quality, renderer.capabilities.maxTextureSize);
+sun.shadow.mapSize.set(shadowSize, shadowSize);
 sun.shadow.camera.near = 6;
 sun.shadow.camera.far = 135;
 sun.shadow.camera.left = -40;
 sun.shadow.camera.right = 40;
 sun.shadow.camera.top = 40;
 sun.shadow.camera.bottom = -40;
-sun.shadow.bias = -0.00032;
-sun.shadow.normalBias = 0.025;
+sun.shadow.bias = -0.00022;
+sun.shadow.normalBias = 0.035;
 scene.add(sun);
 
 // Cool sky / deep warm-earth ambient fill so shadows stay rich & dark
-scene.add(new THREE.HemisphereLight(0xbcd0e6, 0x4b4134, 0.65));
-const bounce = new THREE.DirectionalLight(0xd9ba92, 0.45);
+scene.add(new THREE.HemisphereLight(0xc3d7ed, 0x726655, 0.76));
+const bounce = new THREE.DirectionalLight(0xf1dfc2, 0.18);
 bounce.position.set(-30, 10, -24);
 scene.add(bounce);
 
@@ -163,7 +211,7 @@ function loadTex(url, isColor = true, repeat = 1) {
       t.wrapS = t.wrapT = THREE.RepeatWrapping;
       if (repeat !== 1) t.repeat.set(repeat, repeat);
       t.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-      t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+      t.anisotropy = Math.min(quality.anisotropy, renderer.capabilities.getMaxAnisotropy());
       resolve(t);
     }, undefined, reject);
   });
@@ -178,7 +226,7 @@ function enableShadows(obj, cast = true, receive = true, envIntensity = 0.45) {
       if (c.material) {
         const mats = Array.isArray(c.material) ? c.material : [c.material];
         for (const m of mats) {
-          if (m.map) m.map.anisotropy = 8;
+          if (m.map) m.map.anisotropy = Math.min(quality.anisotropy, renderer.capabilities.getMaxAnisotropy());
           m.envMapIntensity = envIntensity;
         }
       }
@@ -196,7 +244,7 @@ function weatherBuildingClone(obj, tintHex, roughnessMin = 0.86, envIntensity = 
     c.receiveShadow = true;
     const mats = Array.isArray(c.material) ? c.material : [c.material];
     const cloned = mats.map((m) => {
-      const key = m.uuid + '_' + tintHex + '_' + roughnessMin;
+      const key = m.uuid + '_' + tintHex + '_' + roughnessMin + '_' + envIntensity;
       if (weatheredMatCache.has(key)) return weatheredMatCache.get(key);
       const nm = m.clone();
       if (nm.color) {
@@ -206,7 +254,7 @@ function weatherBuildingClone(obj, tintHex, roughnessMin = 0.86, envIntensity = 
       if (typeof nm.roughness === 'number') nm.roughness = Math.max(nm.roughness, roughnessMin);
       if (typeof nm.metalness === 'number') nm.metalness = Math.min(nm.metalness, 0.18);
       nm.envMapIntensity = envIntensity;
-      if (nm.map) nm.map.anisotropy = 8;
+      if (nm.map) nm.map.anisotropy = Math.min(quality.anisotropy, renderer.capabilities.getMaxAnisotropy());
       weatheredMatCache.set(key, nm);
       return nm;
     });
@@ -218,27 +266,32 @@ function weatherBuildingClone(obj, tintHex, roughnessMin = 0.86, envIntensity = 
 // 5. MULTI-LAYER PBR TERRAIN WITH TANK TRACK RUTS, MUD, PUDDLES & COBBLESTONE
 // ============================================================================
 async function buildTerrain() {
-  const [grassD, grassA, forestD, forestA, cobbleD, cobbleA, mudD, mudA, rockD, rockA] = await Promise.all([
+  const [grassD, forestD, cobbleD, mudD, rockD, grassN, cobbleN] = await Promise.all([
     loadTex('./assets/textures/aerial_grass_rock_diff.jpg', true),
-    loadTex('./assets/textures/aerial_grass_rock_arm.jpg', false),
     loadTex('./assets/textures/brown_mud_leaves_01_diff.jpg', true),
-    loadTex('./assets/textures/brown_mud_leaves_01_arm.jpg', false),
     loadTex('./assets/textures/cobblestone_02_diff.jpg', true),
-    loadTex('./assets/textures/cobblestone_02_arm.jpg', false),
     loadTex('./assets/textures/brown_mud_diff.jpg', true),
-    loadTex('./assets/textures/brown_mud_arm.jpg', false),
     loadTex('./assets/textures/aerial_rocks_02_diff.jpg', true),
-    loadTex('./assets/textures/aerial_rocks_02_arm.jpg', false),
+    loadTex('./assets/textures/aerial_grass_rock_nor.jpg', false),
+    loadTex('./assets/textures/cobblestone_02_nor.jpg', false),
   ]);
-
-  const geo = new THREE.PlaneGeometry(220, 220, 160, 160);
+  const [grassA, forestA, cobbleA, mudA, rockA] = quality.arm ? await Promise.all([
+    loadTex('./assets/textures/aerial_grass_rock_arm.jpg', false),
+    loadTex('./assets/textures/brown_mud_leaves_01_arm.jpg', false),
+    loadTex('./assets/textures/cobblestone_02_arm.jpg', false),
+    loadTex('./assets/textures/brown_mud_arm.jpg', false),
+    loadTex('./assets/textures/aerial_rocks_02_arm.jpg', false),
+  ]) : [];
+  const axis = terrainAxis(110, 26, quality.terrainInnerStep, quality.terrainOuterStep);
+  const size = axis.length;
+  const geo = new THREE.PlaneGeometry(220, 220, size - 1, size - 1);
   geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position;
   const splat = new Float32Array(pos.count * 4);
 
   for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i), z = pos.getZ(i);
-    pos.setY(i, getTerrainHeight(x, z));
+    const x = axis[i % size], z = axis[Math.floor(i / size)];
+    pos.setXYZ(i, x, getTerrainHeight(x, z), z);
     const rDist = getRoadDistance(x, z);
     const n = fbm(x * 0.14 + 4.2, z * 0.14 - 2.1);
     // Cobblestone town square + inner roads, transitioning into deeply rutted muddy country roads
@@ -260,90 +313,9 @@ async function buildTerrain() {
   geo.setAttribute('aSplat', new THREE.BufferAttribute(splat, 4));
   geo.computeVertexNormals();
 
-  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.93, metalness: 0.02, envMapIntensity: 0.35 });
-  mat.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, {
-      uGrassD: { value: grassD }, uGrassA: { value: grassA },
-      uForestD: { value: forestD }, uForestA: { value: forestA },
-      uCobbleD: { value: cobbleD }, uCobbleA: { value: cobbleA },
-      uMudD: { value: mudD }, uMudA: { value: mudA },
-      uRockD: { value: rockD }, uRockA: { value: rockA },
-    });
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec4 aSplat;\nvarying vec4 vSplat;\nvarying vec3 vWorldPos;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSplat = aSplat;\nvWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-
-    const fragCommon = [
-      '#include <common>',
-      'varying vec4 vSplat; varying vec3 vWorldPos;',
-      'uniform sampler2D uGrassD, uGrassA, uForestD, uForestA, uCobbleD, uCobbleA, uMudD, uMudA, uRockD, uRockA;',
-      'float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }',
-      'float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(hash21(i),hash21(i+vec2(1.,0.)),f.x),mix(hash21(i+vec2(0.,1.)),hash21(i+vec2(1.,1.)),f.x),f.y); }',
-      'float trackRutPattern(float dist, float along){',
-      '  float rA = exp(-pow((abs(dist - 1.15)) / 0.34, 2.0));',
-      '  float rB = exp(-pow((abs(dist - 2.30)) / 0.30, 2.0));',
-      '  float rC = exp(-pow((abs(dist + 1.15)) / 0.34, 2.0));',
-      '  float rD = exp(-pow((abs(dist + 2.30)) / 0.30, 2.0));',
-      '  float tread = 0.72 + 0.28 * sin(along * 16.0);',
-      '  return clamp((rA + rB * 0.75 + rC + rD * 0.75) * tread, 0.0, 1.0);',
-      '}',
-    ].join('\n');
-
-    const fragMap = [
-      'float macro = vnoise(vWorldPos.xz * 0.048) * 0.28 + vnoise(vWorldPos.xz * 0.13) * 0.14;',
-      'float tint = 0.76 + macro;',
-      // Richer, deeper European meadow grass & forest floor (matches Sudden Strike 4)
-      'vec3 cGrass = texture2D(uGrassD, vWorldPos.xz * 0.18).rgb * vec3(0.46, 0.58, 0.30) * tint;',
-      'vec3 cForest = texture2D(uForestD, vWorldPos.xz * 0.20).rgb * vec3(0.34, 0.31, 0.21) * tint;',
-      'vec3 cCobble = texture2D(uCobbleD, vWorldPos.xz * 0.36).rgb * vec3(0.58, 0.55, 0.50);',
-      'vec3 cMud = texture2D(uMudD, vWorldPos.xz * 0.24).rgb * vec3(0.56, 0.49, 0.39);',
-      'vec3 cRock = texture2D(uRockD, vWorldPos.xz * 0.16).rgb * vec3(0.68, 0.65, 0.60);',
-      'float wCob = clamp(vSplat.r, 0.0, 1.0);',
-      'float wMud = clamp(vSplat.g, 0.0, 1.0) * (1.0 - wCob * 0.62);',
-      'float wFor = clamp(vSplat.b, 0.0, 1.0) * (1.0 - wCob) * (1.0 - wMud * 0.55);',
-      'float wRoc = clamp(vSplat.a, 0.0, 1.0) * (1.0 - wCob);',
-      'float wGra = max(0.0, 1.0 - wCob - wMud - wFor - wRoc);',
-      'float wSum = max(0.001, wCob + wMud + wFor + wRoc + wGra);',
-      'vec3 col = (cGrass*wGra + cForest*wFor + cCobble*wCob + cMud*wMud + cRock*wRoc) / wSum;',
-      // Deeply chewed-up parallel tank track ruts & tire grooves along both crossroads
-      'float dEW = vWorldPos.z - sin(vWorldPos.x * 0.042) * 1.15;',
-      'float dNS = vWorldPos.x - sin(vWorldPos.z * 0.048) * 1.05;',
-      'float rutEW = trackRutPattern(dEW, vWorldPos.x) * (1.0 - smoothstep(3.2, 4.5, abs(dEW)));',
-      'float rutNS = trackRutPattern(dNS, vWorldPos.z) * (1.0 - smoothstep(3.2, 4.5, abs(dNS)));',
-      'float rutMask = clamp(max(rutEW, rutNS), 0.0, 1.0);',
-      'col = mix(col, col * vec3(0.56, 0.50, 0.43), rutMask * 0.72);',
-      // Blast crater scorch & dusty ash around NE engagement zone
-      'float cr1 = exp(-pow(length(vWorldPos.xz - vec2(6.8, -3.8)) / 2.2, 2.0));',
-      'float cr2 = exp(-pow(length(vWorldPos.xz - vec2(11.2, -1.5)) / 1.9, 2.0));',
-      'float scorch = clamp(cr1 + cr2, 0.0, 1.0);',
-      'col = mix(col, vec3(0.08, 0.07, 0.06), scorch * 0.78);',
-      // Damp puddles in muddy ruts
-      'float damp = smoothstep(0.56, 0.76, vnoise(vWorldPos.xz * 0.28)) * (wMud * 0.65 + rutMask * 0.55);',
-      'col *= (1.0 - damp * 0.30);',
-      'diffuseColor.rgb *= col;',
-    ].join('\n');
-
-    const fragRough = [
-      'float rGrass = texture2D(uGrassA, vWorldPos.xz * 0.18).g;',
-      'float rForest = texture2D(uForestA, vWorldPos.xz * 0.20).g;',
-      'float rCobble = texture2D(uCobbleA, vWorldPos.xz * 0.36).g;',
-      'float rMud = texture2D(uMudA, vWorldPos.xz * 0.24).g;',
-      'float rRock = texture2D(uRockA, vWorldPos.xz * 0.16).g;',
-      'float wC2 = clamp(vSplat.r, 0.0, 1.0);',
-      'float wM2 = clamp(vSplat.g, 0.0, 1.0) * (1.0 - wC2 * 0.62);',
-      'float wF2 = clamp(vSplat.b, 0.0, 1.0) * (1.0 - wC2);',
-      'float wR2 = clamp(vSplat.a, 0.0, 1.0) * (1.0 - wC2);',
-      'float wG2 = max(0.0, 1.0 - wC2 - wM2 - wF2 - wR2);',
-      'float baseR = (rGrass*wG2 + rForest*wF2 + rCobble*wC2 + rMud*wM2 + rRock*wR2) / max(0.001, wC2+wM2+wF2+wR2+wG2);',
-      'float dampR = smoothstep(0.56, 0.76, vnoise(vWorldPos.xz * 0.28)) * (wM2 * 0.75 + wC2 * 0.35);',
-      'float roughnessFactor = clamp(mix(baseR, 0.20, dampR), 0.18, 0.98);',
-    ].join('\n');
-
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', fragCommon)
-      .replace('#include <map_fragment>', fragMap)
-      .replace('#include <roughnessmap_fragment>', fragRough);
-  };
+  const mat = attachTerrainMaterial(new THREE.MeshStandardMaterial({
+    color: 0xffffff, roughness: 0.93, metalness: 0, envMapIntensity: 0.42,
+  }), { grassD, forestD, cobbleD, mudD, rockD, grassN, cobbleN, grassA, forestA, cobbleA, mudA, rockA }, quality);
 
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
@@ -535,7 +507,12 @@ class CombatVFX {
     this.texCrater = texs.crater;
     this.particles = [];
     this.tracers = [];
-    this.lights = [];
+    // Fixed light count avoids recompiling scene material variants per flash.
+    this.lights = Array.from({ length: quality.lights }, () => {
+      const light = new THREE.PointLight(0xffb858, 0, 26, 1.5);
+      scene.add(light);
+      return { light, age: 0, life: 0, intensity: 0 };
+    });
     this.debris = [];
     this.craters = [];
     this.group = new THREE.Group();
@@ -547,8 +524,25 @@ class CombatVFX {
     this.debrisMat = new THREE.MeshStandardMaterial({ color: 0x6a6359, roughness: 0.94 });
   }
 
-  spawnSprite(tex, pos, vel, size0, size1, life, colorHex, opacity, additive = false, drag = 0.96, rise = 0.45) {
-    if (this.particles.length > 56) return;
+  removeParticle(index) {
+    const p = this.particles[index];
+    this.group.remove(p.sp); p.mat.dispose(); this.particles.splice(index, 1);
+  }
+
+  pulseLight(pos, color, intensity, distance, life) {
+    let slot = this.lights.find(l => l.life <= 0);
+    if (!slot) slot = this.lights.reduce((a, b) => a.light.intensity <= b.light.intensity ? a : b);
+    slot.light.color.setHex(color);
+    slot.light.position.copy(pos);
+    slot.light.intensity = intensity;
+    slot.light.distance = distance;
+    slot.age = 0; slot.life = life; slot.intensity = intensity;
+  }
+
+  spawnSprite(tex, pos, vel, size0, size1, life, colorHex, opacity, additive = false, drag = 0.96, rise = 0.45, priority = additive ? 2 : 1) {
+    const slot = particleSlot(this.particles, priority, quality);
+    if (slot === -2) return;
+    if (slot >= 0) this.removeParticle(slot);
     const mat = new THREE.SpriteMaterial({
       map: tex,
       color: colorHex,
@@ -560,11 +554,11 @@ class CombatVFX {
     const sp = new THREE.Sprite(mat);
     sp.position.copy(pos);
     sp.scale.setScalar(size0);
-    mat.rotation = Math.random() * Math.PI * 2;
+    mat.rotation = random() * Math.PI * 2;
     this.group.add(sp);
     this.particles.push({
-      sp, mat, vel: vel.clone(), size0, size1, life, age: 0, maxOpacity: opacity, drag, rise,
-      rotSpeed: (Math.random() - 0.5) * 0.45,
+      sp, mat, vel: vel.clone(), size0, size1, life, age: 0, maxOpacity: opacity, drag, rise, priority, additive,
+      rotSpeed: (random() - 0.5) * 0.45,
     });
   }
 
@@ -574,26 +568,24 @@ class CombatVFX {
       this.spawnSprite(this.texFlash, pos.clone().addScaledVector(dir, 0.35), dir.clone().multiplyScalar(2.4), 1.8, 3.9, 0.14, 0xfff3cc, 1.0, true, 0.85, 0);
       this.spawnSprite(this.texFire, pos.clone().addScaledVector(dir, 0.7), dir.clone().multiplyScalar(3.6), 1.3, 3.2, 0.22, 0xffae44, 0.92, true, 0.88, 0.15);
       // Forward muzzle smoke puff (warm dusty tan-grey)
-      for (let i = 0; i < 10; i++) {
-        const spread = new THREE.Vector3((Math.random() - 0.5) * 2.2, Math.random() * 0.9, (Math.random() - 0.5) * 2.2);
-        this.spawnSprite(this.texSmoke, pos.clone().addScaledVector(dir, 0.8 + Math.random() * 1.1),
-          dir.clone().multiplyScalar(3.0 + Math.random() * 2.5).add(spread),
-          1.2, 4.6 + Math.random() * 1.8, 2.2 + Math.random() * 1.4, 0xc4baaa, 0.44, false, 0.92, 0.45);
+      for (let i = 0; i < detailCount(10); i++) {
+        const spread = new THREE.Vector3((random() - 0.5) * 2.2, random() * 0.9, (random() - 0.5) * 2.2);
+        this.spawnSprite(this.texSmoke, pos.clone().addScaledVector(dir, 0.8 + random() * 1.1),
+          dir.clone().multiplyScalar(3.0 + random() * 2.5).add(spread),
+          1.2, 4.6 + random() * 1.8, 2.2 + random() * 1.4, 0xc4baaa, 0.44, false, 0.92, 0.45);
       }
       // Ground dust shockwave kicked up under the cannon barrel
       const groundPos = pos.clone();
       groundPos.y = getTerrainHeight(pos.x, pos.z) + 0.35;
-      for (let i = 0; i < 12; i++) {
-        const a = (i / 12) * Math.PI * 2 + Math.random() * 0.3;
-        const spd = 2.6 + Math.random() * 2.0;
+      const dustCount = detailCount(12);
+      for (let i = 0; i < dustCount; i++) {
+        const a = (i / dustCount) * Math.PI * 2 + random() * 0.3;
+        const spd = 2.6 + random() * 2.0;
         this.spawnSprite(this.texSmoke, groundPos.clone().add(new THREE.Vector3(Math.cos(a) * 0.7, 0.1, Math.sin(a) * 0.7)),
-          new THREE.Vector3(Math.cos(a) * spd, 0.4 + Math.random() * 0.5, Math.sin(a) * spd),
-          1.4, 5.2, 2.4 + Math.random() * 1.1, 0xb8aa94, 0.38, false, 0.90, 0.28);
+          new THREE.Vector3(Math.cos(a) * spd, 0.4 + random() * 0.5, Math.sin(a) * spd),
+          1.4, 5.2, 2.4 + random() * 1.1, 0xb8aa94, 0.38, false, 0.90, 0.28);
       }
-      const pl = new THREE.PointLight(0xffb858, 18, 26, 1.5);
-      pl.position.copy(pos).addScaledVector(dir, 1.2);
-      scene.add(pl);
-      this.lights.push({ light: pl, age: 0, life: 0.22, intensity: 18 });
+      this.pulseLight(pos.clone().addScaledVector(dir, 1.2), 0xffb858, 18, 26, 0.22);
     } else {
       // M4A1 / Coax crisp golden flash
       this.spawnSprite(this.texFlash, pos, dir.clone().multiplyScalar(0.8), 0.34, 0.78, 0.06, 0xffe498, 0.95, true, 0.9, 0);
@@ -601,9 +593,21 @@ class CombatVFX {
     }
   }
 
+  removeTracer(index) {
+    const tr = this.tracers[index];
+    this.group.remove(tr.mesh); tr.mesh.geometry.dispose(); tr.mesh.material.dispose();
+    this.tracers.splice(index, 1);
+  }
+
   spawnTracer(start, end, isHeavy = false) {
+    if (this.tracers.length >= quality.tracers) {
+      if (!isHeavy) return;
+      const lightIndex = this.tracers.findIndex(t => !t.isHeavy);
+      this.removeTracer(lightIndex >= 0 ? lightIndex : 0);
+    }
     const dir = new THREE.Vector3().subVectors(end, start);
     const dist = dir.length();
+    if (dist < 0.001) return;
     dir.normalize();
     const len = isHeavy ? 3.2 : 1.7;
     const rad = isHeavy ? 0.055 : 0.022;
@@ -624,48 +628,51 @@ class CombatVFX {
   }
 
   spawnExplosion(pos, scale = 1.0, addCrater = true) {
-    // Bright CoH3 fiery explosion core
+    // Bright, short-lived fiery explosion core
     this.spawnSprite(this.texFlash, pos.clone().add(new THREE.Vector3(0, 0.9, 0)), new THREE.Vector3(0, 0.8, 0), 2.4 * scale, 6.2 * scale, 0.20, 0xfff0c0, 1.0, true, 0.88, 0.3);
-    for (let i = 0; i < 6; i++) {
-      const off = new THREE.Vector3((Math.random() - 0.5) * 1.3 * scale, 0.5 + Math.random() * 1.1 * scale, (Math.random() - 0.5) * 1.3 * scale);
+    for (let i = 0; i < detailCount(6); i++) {
+      const off = new THREE.Vector3((random() - 0.5) * 1.3 * scale, 0.5 + random() * 1.1 * scale, (random() - 0.5) * 1.3 * scale);
       this.spawnSprite(this.texFire, pos.clone().add(off),
-        new THREE.Vector3((Math.random() - 0.5) * 2.2, 2.0 + Math.random() * 2.2, (Math.random() - 0.5) * 2.2),
-        1.5 * scale, 4.4 * scale, 0.55 + Math.random() * 0.35, i % 2 === 0 ? 0xff9a2e : 0xffc855, 0.95, true, 0.92, 0.6);
+        new THREE.Vector3((random() - 0.5) * 2.2, 2.0 + random() * 2.2, (random() - 0.5) * 2.2),
+        1.5 * scale, 4.4 * scale, 0.55 + random() * 0.35, i % 2 === 0 ? 0xff9a2e : 0xffc855, 0.95, true, 0.92, 0.6);
     }
     // Soft sunlit dusty warm-grey billowing smoke clouds (CoH3 style — NO harsh black dots!)
     const smokeTints = [0xbdb4a5, 0xa59c8e, 0xc9c0b0, 0x8f8679, 0x777067];
-    for (let i = 0; i < 10; i++) {
-      const off = new THREE.Vector3((Math.random() - 0.5) * 2.2 * scale, 0.5 + Math.random() * 1.5 * scale, (Math.random() - 0.5) * 2.2 * scale);
+    for (let i = 0; i < detailCount(10); i++) {
+      const off = new THREE.Vector3((random() - 0.5) * 2.2 * scale, 0.5 + random() * 1.5 * scale, (random() - 0.5) * 2.2 * scale);
       const col = smokeTints[i % smokeTints.length];
       this.spawnSprite(this.texSmoke, pos.clone().add(off),
-        new THREE.Vector3(0.9 + (Math.random() - 0.5) * 2.2, 1.1 + Math.random() * 1.6, -0.4 + (Math.random() - 0.5) * 2.0),
-        2.8 * scale, (9.2 + Math.random() * 3.5) * scale, 5.5 + Math.random() * 3.0, col, 0.58, false, 0.95, 0.38);
+        new THREE.Vector3(0.9 + (random() - 0.5) * 2.2, 1.1 + random() * 1.6, -0.4 + (random() - 0.5) * 2.0),
+        2.8 * scale, (9.2 + random() * 3.5) * scale, 5.5 + random() * 3.0, col, 0.58, false, 0.95, 0.38);
     }
     // Ground dust blast ring
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
+    const blastDustCount = detailCount(6);
+    for (let i = 0; i < blastDustCount; i++) {
+      const a = (i / blastDustCount) * Math.PI * 2;
       this.spawnSprite(this.texSmoke, pos.clone().add(new THREE.Vector3(Math.cos(a) * 1.0, 0.35, Math.sin(a) * 1.0)),
         new THREE.Vector3(Math.cos(a) * 3.8 * scale, 0.45, Math.sin(a) * 3.8 * scale),
-        1.6 * scale, 5.5 * scale, 2.8 + Math.random() * 1.0, 0xb8ab96, 0.36, false, 0.90, 0.2);
+        1.6 * scale, 5.5 * scale, 2.8 + random() * 1.0, 0xb8ab96, 0.36, false, 0.90, 0.2);
     }
     // Soft warm dust embers rising from blast (NO dark dodecahedron dots!)
-    for (let i = 0; i < 4; i++) {
-      this.spawnSprite(this.texFire, pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.2, 0.6 + Math.random() * 0.8, (Math.random() - 0.5) * 1.2)),
-        new THREE.Vector3((Math.random() - 0.5) * 1.8, 1.8 + Math.random() * 1.5, (Math.random() - 0.5) * 1.8),
+    for (let i = 0; i < detailCount(4); i++) {
+      this.spawnSprite(this.texFire, pos.clone().add(new THREE.Vector3((random() - 0.5) * 1.2, 0.6 + random() * 0.8, (random() - 0.5) * 1.2)),
+        new THREE.Vector3((random() - 0.5) * 1.8, 1.8 + random() * 1.5, (random() - 0.5) * 1.8),
         0.7 * scale, 1.9 * scale, 0.45, 0xffb84d, 0.85, true, 0.92, 0.4);
     }
-    const pl = new THREE.PointLight(0xff8e30, 26 * scale, 30, 1.5);
-    pl.position.copy(pos).add(new THREE.Vector3(0, 1.8, 0));
-    scene.add(pl);
-    this.lights.push({ light: pl, age: 0, life: 0.45, intensity: 26 * scale });
+    this.pulseLight(pos.clone().add(new THREE.Vector3(0, 1.8, 0)), 0xff8e30, 26 * scale, 30, 0.45);
 
-    if (addCrater && this.craters.length < 10) {
-      const cGeo = new THREE.PlaneGeometry(3.4 * scale, 3.4 * scale);
+    if (addCrater) {
+      if (this.craters.length >= quality.craters) {
+        const old = this.craters.shift();
+        this.decalGroup.remove(old); old.geometry.dispose(); old.material.dispose();
+      }
+      const cGeo = new THREE.PlaneGeometry(3.4 * scale, 3.4 * scale, 6, 6);
       cGeo.rotateX(-Math.PI / 2);
       const cMat = new THREE.MeshStandardMaterial({ map: this.texCrater, transparent: true, opacity: 0.85, depthWrite: false, roughness: 0.98, polygonOffset: true, polygonOffsetFactor: -2 });
       const cm = new THREE.Mesh(cGeo, cMat);
-      cm.position.set(pos.x, getTerrainHeight(pos.x, pos.z) + 0.04, pos.z);
-      cm.rotation.y = Math.random() * Math.PI * 2;
+      const yaw = random() * Math.PI * 2;
+      projectContactShadow({ mesh: cm, local: cGeo.attributes.position.array.slice() }, pos.x, pos.z, yaw, getTerrainHeight);
+      cGeo.computeVertexNormals(); cGeo.computeBoundingSphere();
       cm.receiveShadow = true;
       this.decalGroup.add(cm);
       this.craters.push(cm);
@@ -674,28 +681,28 @@ class CombatVFX {
 
   // Continuous CoH3-style billowing sunlit dusty smoke & flickering fire at burning strongpoint
   spawnAmbientFireAndSmoke(pos, dt) {
-    if (Math.random() < dt * 10) {
+    if (random() < dt * 10) {
       this.spawnSprite(this.texFire,
-        pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.85, 0.35 + Math.random() * 0.35, (Math.random() - 0.5) * 0.85)),
-        new THREE.Vector3(0.25 + (Math.random() - 0.5) * 0.4, 1.3 + Math.random() * 0.9, -0.15 + (Math.random() - 0.5) * 0.4),
-        0.9, 2.2, 0.65 + Math.random() * 0.3, Math.random() > 0.35 ? 0xff9a28 : 0xffd260, 0.92, true, 0.95, 0.4);
+        pos.clone().add(new THREE.Vector3((random() - 0.5) * 0.85, 0.35 + random() * 0.35, (random() - 0.5) * 0.85)),
+        new THREE.Vector3(0.25 + (random() - 0.5) * 0.4, 1.3 + random() * 0.9, -0.15 + (random() - 0.5) * 0.4),
+        0.9, 2.2, 0.65 + random() * 0.3, random() > 0.35 ? 0xff9a28 : 0xffd260, 0.92, true, 0.95, 0.4, 0);
     }
-    if (Math.random() < dt * 5.2) {
+    if (random() < dt * 5.2) {
       const tints = [0xa89f92, 0x938a7e, 0xbab1a3, 0x7b746b];
       this.spawnSprite(this.texSmoke,
-        pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.1, 1.0, (Math.random() - 0.5) * 1.1)),
-        new THREE.Vector3(1.15 + (Math.random() - 0.5) * 0.5, 1.15 + Math.random() * 0.65, -0.55 + (Math.random() - 0.5) * 0.5),
-        1.8, 7.6 + Math.random() * 2.8, 5.2 + Math.random() * 2.2, tints[Math.floor(Math.random() * tints.length)], 0.38, false, 0.985, 0.25);
+        pos.clone().add(new THREE.Vector3((random() - 0.5) * 1.1, 1.0, (random() - 0.5) * 1.1)),
+        new THREE.Vector3(1.15 + (random() - 0.5) * 0.5, 1.15 + random() * 0.65, -0.55 + (random() - 0.5) * 0.5),
+        1.8, 7.6 + random() * 2.8, 5.2 + random() * 2.2, tints[Math.floor(random() * tints.length)], 0.38, false, 0.985, 0.25, 0);
     }
   }
 
   // Drifting sunlit battlefield haze clouds across the square (CoH3 atmosphere)
   spawnDriftingDustHaze(pos, dt) {
-    if (Math.random() < dt * 1.8) {
+    if (random() < dt * 1.8) {
       this.spawnSprite(this.texSmoke,
-        pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 7.0, 0.7 + Math.random() * 1.2, (Math.random() - 0.5) * 6.0)),
-        new THREE.Vector3(1.25, 0.22 + Math.random() * 0.25, -0.45),
-        3.5, 9.8, 6.5 + Math.random() * 2.5, 0xc8bfb0, 0.24, false, 0.99, 0.08);
+        pos.clone().add(new THREE.Vector3((random() - 0.5) * 7.0, 0.7 + random() * 1.2, (random() - 0.5) * 6.0)),
+        new THREE.Vector3(1.25, 0.22 + random() * 0.25, -0.45),
+        3.5, 9.8, 6.5 + random() * 2.5, 0xc8bfb0, 0.24, false, 0.99, 0.08, 0);
     }
   }
 
@@ -704,7 +711,7 @@ class CombatVFX {
       const p = this.particles[i];
       p.age += dt;
       if (p.age >= p.life) {
-        this.group.remove(p.sp); p.mat.dispose(); this.particles.splice(i, 1); continue;
+        this.removeParticle(i); continue;
       }
       const t = p.age / p.life;
       p.vel.multiplyScalar(Math.pow(p.drag, dt * 60));
@@ -712,8 +719,8 @@ class CombatVFX {
       p.sp.position.addScaledVector(p.vel, dt);
       p.sp.scale.setScalar(THREE.MathUtils.lerp(p.size0, p.size1, Math.pow(t, 0.65)));
       p.mat.rotation += p.rotSpeed * dt;
-      const fadeIn = Math.min(1, t * 5.0);
-      const fadeOut = Math.pow(1 - t, 1.35);
+      const fadeIn = Math.min(1, t * (p.additive ? 12 : 5));
+      const fadeOut = Math.pow(1 - t, p.additive ? 1.08 : 1.35);
       p.mat.opacity = p.maxOpacity * fadeIn * fadeOut;
     }
     for (let i = this.tracers.length - 1; i >= 0; i--) {
@@ -724,14 +731,13 @@ class CombatVFX {
       if (tr.traveled >= tr.dist) {
         if (tr.isHeavy) this.spawnExplosion(tr.end, 1.05, true);
         else this.spawnSprite(this.texSmoke, tr.end, new THREE.Vector3(0.4, 0.9, -0.2), 0.55, 1.9, 1.1, 0xbdb3a3, 0.42, false, 0.93, 0.35);
-        this.group.remove(tr.mesh); tr.mesh.geometry.dispose(); tr.mesh.material.dispose();
-        this.tracers.splice(i, 1);
+        this.removeTracer(i);
       }
     }
-    for (let i = this.lights.length - 1; i >= 0; i--) {
-      const l = this.lights[i];
+    for (const l of this.lights) {
+      if (l.life <= 0) continue;
       l.age += dt;
-      if (l.age >= l.life) { scene.remove(l.light); this.lights.splice(i, 1); continue; }
+      if (l.age >= l.life) { l.light.intensity = 0; l.life = 0; continue; }
       l.light.intensity = l.intensity * Math.pow(1 - l.age / l.life, 2);
     }
     for (let i = this.debris.length - 1; i >= 0; i--) {
@@ -809,7 +815,15 @@ function setCamera(name, instant = false) {
 let vfx, abramsRig, squadUnits = [], mixers = [], totalTriangles = 0;
 let burningPos = new THREE.Vector3(8.2, 0.2, -5.2);
 let burningLight = null;
+let contactTexture = null;
 let ready = false;
+function addContact(x, z, yaw, rx, rz, opacity = quality.contactOpacity) {
+  if (!contactTexture) contactTexture = makeContactTexture();
+  const contact = createContactShadow(contactTexture, opacity, rx, rz);
+  projectContactShadow(contact, x, z, yaw, getTerrainHeight);
+  vfxScene.add(contact.mesh);
+  return contact;
+}
 
 async function init() {
   setProgress(8, 'Loading European HDRI sky & rutted PBR terrain...');
@@ -818,7 +832,7 @@ async function init() {
   const envRT = pmrem.fromEquirectangular(hdrTex);
   scene.environment = envRT.texture;
   // Keep environment reflections subtle so sunlit vs shadow contrast pops like CoH3/Sudden Strike 4
-  scene.environmentIntensity = 0.65;
+  scene.environmentIntensity = 0.72;
   hdrTex.dispose(); pmrem.dispose();
 
   await buildTerrain();
@@ -867,7 +881,7 @@ async function init() {
 
   setProgress(76, 'Loading dense broadleaf trees, sunlit hedgerows & woodland foliage...');
   const [treeGltf, oakGltf, shrubGltf, rockGltf, fernGltf, grassGltf, stumpGltf, trunkGltf, branchGltf] = await Promise.all([
-    loadGLB('./demo/assets/ph_tree_broadleaf.glb'),
+    quality.heroTrees > 0 ? loadGLB('./demo/assets/ph_tree_broadleaf.glb') : Promise.resolve(null),
     loadGLB('./assets/models/oak_tree.glb'),
     loadGLB('./assets/models/shrub_01.glb'),
     loadGLB('./demo/assets/ph_rock_moss.glb'),
@@ -1024,6 +1038,7 @@ async function init() {
   const nT = getTerrainNormal(tankX, tankZ);
   abramsPivot.quaternion.premultiply(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), nT));
   scene.add(abramsPivot);
+  addContact(tankX, tankZ, 1.28, 2.7, 4.6);
   abramsRig = {
     pivot: abramsPivot, chassis: tankChassis, turret: turretPivot,
     baseYaw: 0.24, recoil: 0, pitchImpulse: 0, rollImpulse: 0,
@@ -1039,6 +1054,7 @@ async function init() {
   mrap.position.set(mrapX, getTerrainHeight(mrapX, mrapZ) + 0.03, mrapZ);
   mrap.rotation.y = 0.22;
   scene.add(mrap);
+  addContact(mrapX, mrapZ, 0.22, 1.7, 3.1);
 
   // --------------------------------------------------------------------------
   // D. MODERN NATO TACTICAL INFANTRY SQUAD (CC0 RIGGED SOLDIER + M4A1 CARBINE)
@@ -1075,7 +1091,7 @@ async function init() {
             nm.roughness = Math.max(nm.roughness ?? 0.85, 0.84);
             nm.metalness = Math.min(nm.metalness ?? 0.05, 0.12);
             nm.envMapIntensity = 0.48;
-            if (nm.map) nm.map.anisotropy = 8;
+            if (nm.map) nm.map.anisotropy = Math.min(quality.anisotropy, renderer.capabilities.getMaxAnisotropy());
             return nm;
           });
           c.material = Array.isArray(c.material) ? cloned : cloned[0];
@@ -1109,11 +1125,22 @@ async function init() {
         action.timeScale = sc.speed;
       }
     }
+    mixer.update(0);
+    unitRoot.updateMatrixWorld(true);
+    let hand = null;
+    model.traverse(o => {
+      const n = o.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (o.isBone && /(?:righthand|handright|handr|rhand)$/.test(n)) hand = o;
+    });
+    // Preserve the model's existing initial weapon transform; subsequent
+    // animation follows the hand rather than leaving the prop at the root.
+    if (hand) hand.attach(m4);
+    const contact = addContact(sc.x, sc.z, sc.yaw, 0.66, 0.76, quality.contactOpacity * 0.86);
     mixers.push(mixer);
     squadUnits.push({
-      root: unitRoot, model, cfg: sc,
-      phase: Math.random() * Math.PI * 2,
-      tMove: Math.random(),
+      root: unitRoot, model, cfg: sc, weapon: m4, handAttached: Boolean(hand), contact,
+      phase: random() * Math.PI * 2,
+      tMove: random(),
       dirMove: 1,
     });
   }
@@ -1167,19 +1194,28 @@ async function init() {
   const rubbleMatLight = new THREE.MeshStandardMaterial({ color: 0x9b958b, roughness: 0.95, envMapIntensity: 0.25 });
   const rubbleMatDark  = new THREE.MeshStandardMaterial({ color: 0x5c564e, roughness: 0.96, envMapIntensity: 0.25 });
   const rubbleCenters = [[8.4, -5.8, 4.2, 36], [10.6, -7.4, 3.5, 28], [6.8, -3.8, 2.8, 20], [-6.8, -4.8, 2.4, 14]];
+  const rubbleMatrices = [[], []];
+  const rubbleTransform = new THREE.Object3D();
   for (const [cx, cz, rad, count] of rubbleCenters) {
     for (let i = 0; i < count; i++) {
       const a = hash2(cx + i * 1.7, cz - i * 2.3) * Math.PI * 2;
       const d = Math.sqrt(hash2(i * 3.1, cx)) * rad;
       const rx = cx + Math.cos(a) * d, rz = cz + Math.sin(a) * d;
-      const rm = new THREE.Mesh(rubbleGeo, i % 3 === 0 ? rubbleMatLight : rubbleMatDark);
       const sx = 0.45 + hash2(rx, rz) * 1.15;
-      rm.scale.set(sx, sx * 0.45, sx * 0.85);
-      rm.position.set(rx, getTerrainHeight(rx, rz) + 0.05, rz);
-      rm.rotation.set(hash2(i, 1) * 3, hash2(i, 2) * 3, hash2(i, 3) * 3);
-      rm.castShadow = true; rm.receiveShadow = true;
-      scene.add(rm);
+      rubbleTransform.scale.set(sx, sx * 0.45, sx * 0.85);
+      rubbleTransform.position.set(rx, getTerrainHeight(rx, rz) + 0.05, rz);
+      rubbleTransform.rotation.set(hash2(i, 1) * 3, hash2(i, 2) * 3, hash2(i, 3) * 3);
+      rubbleTransform.updateMatrix();
+      rubbleMatrices[i % 3 === 0 ? 0 : 1].push(rubbleTransform.matrix.clone());
     }
+  }
+  for (const [i, mat] of [rubbleMatLight, rubbleMatDark].entries()) {
+    const batch = new THREE.InstancedMesh(rubbleGeo, mat, rubbleMatrices[i].length);
+    rubbleMatrices[i].forEach((matrix, j) => batch.setMatrixAt(j, matrix));
+    batch.instanceMatrix.needsUpdate = true;
+    batch.computeBoundingSphere();
+    batch.castShadow = qualityKey !== 'mobile'; batch.receiveShadow = true;
+    scene.add(batch);
   }
   // Charred wooden planks/beams near the burning NE strongpoint
   const charredMat = new THREE.MeshStandardMaterial({ color: 0x26211c, roughness: 0.98 });
@@ -1240,13 +1276,13 @@ async function init() {
   addHedgerowStrip( 9.5,  8.2,  15.2,  8.2, 3.2, 1.9);
 
   // Hero photogrammetry broadleaf trees right around the village crossroads (7 trees = 1.4M tris)
-  treeGltf.scene.traverse((c) => {
+  treeGltf?.scene.traverse((c) => {
     if (c.isMesh && c.material) { c.castShadow = true; c.receiveShadow = true; c.material.envMapIntensity = 0.35; }
   });
   const heroTrees = [
     [-18.5, -2.5, 1.42], [18.2, -2.2, 1.40], [-10.5, 18.2, 1.38],
   ];
-  for (let i = 0; i < heroTrees.length; i++) {
+  for (let i = 0; i < quality.heroTrees; i++) {
     const [tx, tz, sc] = heroTrees[i];
     const t = treeGltf.scene.clone(true);
     t.scale.setScalar(sc);
@@ -1258,14 +1294,22 @@ async function init() {
   // Lush dense European oak woodland groves closing the entire perimeter & horizon (34 trees = only 46k tris!)
   oakGltf.scene.traverse((c) => {
     if (c.isMesh && c.material) {
-      c.castShadow = true; c.receiveShadow = true;
+      c.castShadow = qualityKey !== 'mobile'; c.receiveShadow = true;
       c.material.envMapIntensity = 0.32;
-      if (c.material.color) c.material.color.setHex(0x7c9656); c.material.emissive = new THREE.Color(0x1b2412); c.material.roughness = 0.88;
+      if (c.material.color) c.material.color.multiply(new THREE.Color(0xb3bc95));
+      if (c.material.emissive) c.material.emissive.multiplyScalar(0.4);
+      c.material.roughness = 0.88;
     }
   });
   const oakBox = new THREE.Box3().setFromObject(oakGltf.scene);
   const oakH = Math.max(0.1, oakBox.max.y - oakBox.min.y);
+  // On mobile the 10.8 MB hero GLB is never fetched. Estimate its original
+  // base height from the established 10–13 m woodland silhouette.
+  const heroBox = treeGltf ? new THREE.Box3().setFromObject(treeGltf.scene) : null;
+  const heroH = heroBox ? Math.max(0.1, heroBox.max.y - heroBox.min.y) : 8.5;
+  const replacementTrees = heroTrees.slice(quality.heroTrees).map(([x, z, scale]) => [x, z, heroH * scale]);
   const woodlandOaks = [
+    ...replacementTrees,
     [-24, -9, 10.5], [-26, -16, 11.5], [-25, 3, 10.0], [-24, 11, 11.0], [-28, 18, 12.0],
     [-31, -3, 11.5], [-32, 8, 11.0], [-30, -19, 12.5], [-22, -24, 12.0], [-14, -22, 11.2],
     [-10, -27, 12.5], [-1, -24, 11.8], [3, -29, 12.5], [14, -25, 11.8], [21, -22, 11.5],
@@ -1305,7 +1349,7 @@ async function init() {
   scene.traverse((c) => {
     if (c.isMesh && c.geometry) {
       const g = c.geometry;
-      totalTriangles += g.index ? g.index.count / 3 : (g.attributes.position ? g.attributes.position.count / 3 : 0);
+      totalTriangles += (g.index ? g.index.count / 3 : (g.attributes.position ? g.attributes.position.count / 3 : 0)) * (c.isInstancedMesh ? c.count : 1);
     }
   });
 
@@ -1313,16 +1357,17 @@ async function init() {
   vfx.spawnExplosion(new THREE.Vector3(8.2, getTerrainHeight(8.2, -5.2), -5.2), 1.1, true);
   for (let i = 0; i < 12; i++) {
     vfx.spawnSprite(vfxSmoke,
-      new THREE.Vector3(5.5 + (Math.random() - 0.5) * 9.0, 1.2 + Math.random() * 2.8, -4.2 + (Math.random() - 0.5) * 6.5),
-      new THREE.Vector3(0.95, 0.35 + Math.random() * 0.3, -0.35),
-      4.2, 10.8, 9.5 + Math.random() * 3.0, i % 2 === 0 ? 0xd2c9ba : 0xb8afa0, 0.54, false, 0.99, 0.10);
+      new THREE.Vector3(5.5 + (random() - 0.5) * 9.0, 1.2 + random() * 2.8, -4.2 + (random() - 0.5) * 6.5),
+      new THREE.Vector3(0.95, 0.35 + random() * 0.3, -0.35),
+      4.2, 10.8, 9.5 + random() * 3.0, i % 2 === 0 ? 0xd2c9ba : 0xb8afa0, 0.40, false, 0.99, 0.10, 0);
   }
 
-  if (statsPill) statsPill.textContent = `60 FPS · ${Math.round(totalTriangles / 1000)}k tris · GTAO + PBR`;
+  updateStatsLabel();
   setProgress(100, 'Ready');
   setTimeout(() => loaderEl.classList.add('done'), 180);
   setCamera('overview', true);
   renderer.shadowMap.needsUpdate = true;
+  previousNow = performance.now();
   ready = true;
 }
 
@@ -1334,40 +1379,35 @@ function fireTankMainGun() {
   const muzzleWorld = abramsRig.muzzleLocal.clone();
   abramsRig.turret.localToWorld(muzzleWorld);
   const dir = new THREE.Vector3(0, 0, 1).applyQuaternion(abramsRig.turret.getWorldQuaternion(new THREE.Quaternion())).normalize();
-  const target = new THREE.Vector3(8.2 + (Math.random() - 0.5) * 2.4, getTerrainHeight(8.2, -5.2) + 0.4, -5.2 + (Math.random() - 0.5) * 2.2);
+  const target = new THREE.Vector3(8.2 + (random() - 0.5) * 2.4, getTerrainHeight(8.2, -5.2) + 0.4, -5.2 + (random() - 0.5) * 2.2);
   vfx.spawnMuzzleBlast(muzzleWorld, dir, true);
   vfx.spawnTracer(muzzleWorld, target, true);
   abramsRig.recoil = 0.32;
   abramsRig.pitchImpulse = -0.048;
-  abramsRig.rollImpulse = (Math.random() - 0.5) * 0.022;
+  abramsRig.rollImpulse = (random() - 0.5) * 0.022;
   audio.playCannon();
 }
 
 function fireSquadBurst() {
   if (!vfx || squadUnits.length === 0) return;
-  const u = squadUnits[Math.floor(Math.random() * squadUnits.length)];
-  const origin = u.root.position.clone().add(new THREE.Vector3(0, 1.38, 0));
-  const target = new THREE.Vector3(9.4 + (Math.random() - 0.5) * 4.5, 1.0 + Math.random() * 1.4, -6.2 + (Math.random() - 0.5) * 3.5);
+  const u = squadUnits[Math.floor(random() * squadUnits.length)];
+  const origin = u.weapon.getWorldPosition(new THREE.Vector3());
+  const target = new THREE.Vector3(9.4 + (random() - 0.5) * 4.5, 1.0 + random() * 1.4, -6.2 + (random() - 0.5) * 3.5);
   const dir = new THREE.Vector3().subVectors(target, origin).normalize();
   vfx.spawnMuzzleBlast(origin.clone().addScaledVector(dir, 0.55), dir, false);
   vfx.spawnTracer(origin.clone().addScaledVector(dir, 0.6), target, false);
   audio.playRifle();
 }
 
-let clock = new THREE.Clock(), elapsed = 0, nextCannon = 2.0, nextBurst = 0.6, shadowTick = 0, fpsFrames = 0, fpsTime = 0, currentFps = 60, qaPaused = false;
+let elapsed = 0, nextCannon = 2.0, nextBurst = 0.6, shadowTick = 0;
+let fpsFrames = 0, fpsTime = 0, currentFps = null, frameMs = null, qaPaused = params.get('qa') === '1';
+let previousNow = performance.now();
 
-function animate() {
-  requestAnimationFrame(animate);
-  if (qaPaused) return;
-  const dt = Math.min(0.05, clock.getDelta());
+function updateStatsLabel() {
+  if (statsPill) statsPill.textContent = `${currentFps === null ? '—' : currentFps} FPS · ${Math.round(totalTriangles / 1000)}k scene tris · ${quality.name}`;
+}
+function advanceDemo(dt) {
   elapsed += dt;
-  fpsFrames++; fpsTime += dt;
-  if (fpsTime >= 0.5) {
-    currentFps = Math.round(fpsFrames / fpsTime);
-    fpsFrames = 0; fpsTime = 0;
-    if (statsPill) statsPill.textContent = `${currentFps} FPS · ${Math.round(totalTriangles / 1000)}k tris · GTAO + PBR`;
-  }
-
   if (ready) {
     for (const m of mixers) m.update(dt);
 
@@ -1393,10 +1433,13 @@ function animate() {
         const dx = (u.cfg.pathB[0] - u.cfg.pathA[0]) * u.dirMove;
         const dz = (u.cfg.pathB[1] - u.cfg.pathA[1]) * u.dirMove;
         u.root.position.set(nx, getTerrainHeight(nx, nz), nz);
-        u.root.rotation.y = Math.atan2(dx, dz);
+        const targetYaw = Math.atan2(dx, dz);
+        const turn = Math.atan2(Math.sin(targetYaw - u.root.rotation.y), Math.cos(targetYaw - u.root.rotation.y));
+        u.root.rotation.y += turn * (1 - Math.exp(-dt * 9));
       } else {
         u.root.rotation.y = u.cfg.yaw + Math.sin(elapsed * 0.75 + u.phase) * 0.09;
       }
+      projectContactShadow(u.contact, u.root.position.x, u.root.position.z, u.root.rotation.y, getTerrainHeight);
     }
 
     // Flickering fire light & billowing sunlit dusty smoke
@@ -1405,12 +1448,12 @@ function animate() {
     vfx.spawnDriftingDustHaze(new THREE.Vector3(3.5, 0.8, -3.5), dt);
 
     nextCannon -= dt;
-    if (nextCannon <= 0) { fireTankMainGun(); nextCannon = 4.6 + Math.random() * 2.2; }
+    if (nextCannon <= 0) { fireTankMainGun(); nextCannon = 4.6 + random() * 2.2; }
     nextBurst -= dt;
-    if (nextBurst <= 0) { fireSquadBurst(); nextBurst = 0.30 + Math.random() * 0.45; }
+    if (nextBurst <= 0) { fireSquadBurst(); nextBurst = 0.30 + random() * 0.45; }
     vfx.update(dt);
     shadowTick += dt;
-    if (shadowTick >= 1.5) { renderer.shadowMap.needsUpdate = true; shadowTick = 0; }
+    if (shadowTick >= quality.shadowInterval) { renderer.shadowMap.needsUpdate = true; shadowTick = 0; }
   }
 
   if (camLerp) {
@@ -1418,10 +1461,27 @@ function animate() {
     const k = 1 - Math.pow(1 - camLerp.t, 3);
     camera.position.lerp(camLerp.pos, k * 0.18 + 0.02);
     controls.target.lerp(camLerp.target, k * 0.18 + 0.02);
-    if (camLerp.t >= 1) camLerp = null;
+    if (camLerp.t >= 1) {
+      camera.position.copy(camLerp.pos); controls.target.copy(camLerp.target); camLerp = null;
+    }
   }
   controls.update();
-  composer.render();
+}
+function animate(now = performance.now()) {
+  requestAnimationFrame(animate);
+  const realDt = Math.max(0, (now - previousNow) / 1000);
+  previousNow = now;
+  if (qaPaused || !ready) return;
+  {
+    fpsFrames++; fpsTime += realDt;
+    if (fpsTime >= 0.5) {
+      currentFps = Math.round(fpsFrames / fpsTime);
+      frameMs = fpsTime * 1000 / fpsFrames;
+      fpsFrames = 0; fpsTime = 0; updateStatsLabel();
+    }
+  }
+  advanceDemo(Math.min(0.05, realDt));
+  renderFrame();
 }
 
 // UI Events
@@ -1440,7 +1500,11 @@ btnAudio.addEventListener('click', () => {
 window.addEventListener('resize', () => {
   const w = window.innerWidth, h = window.innerHeight;
   camera.aspect = w / h; camera.updateProjectionMatrix();
-  renderer.setSize(w, h); composer.setSize(w, h); gtaoPass.setSize(w, h);
+  pixelRatio = renderPixelRatio(w, h, window.devicePixelRatio, quality);
+  renderer.setPixelRatio(pixelRatio); renderer.setSize(w, h);
+  if (composer) { composer.setPixelRatio(pixelRatio); composer.setSize(w, h); }
+  renderer.shadowMap.needsUpdate = true;
+  if (qaPaused && ready) renderFrame();
 });
 
 // QA Hook for automated Playwright verification
@@ -1449,9 +1513,27 @@ window.__DEMO__ = {
   setCamera: (name) => setCamera(name, true),
   triggerSalvo: () => { fireTankMainGun(); fireSquadBurst(); },
   spawnExplosionNow: () => vfx && vfx.spawnExplosion(new THREE.Vector3(7.6, getTerrainHeight(7.6, -4.6), -4.6), 1.15, true),
-  setPaused: (v) => { qaPaused = !!v; },
-  stepAndRender: (dt = 0.033) => { if (ready) { for (const m of mixers) m.update(dt); vfx.update(dt); } controls.update(); composer.render(); },
-  getStats: () => ({ fps: currentFps, triangles: Math.round(totalTriangles), squadCount: squadUnits.length }),
+  setPaused: (v) => {
+    qaPaused = !!v; previousNow = performance.now(); fpsFrames = 0; fpsTime = 0;
+  },
+  stepAndRender: (dt = 0.033) => {
+    if (!Number.isFinite(dt) || dt < 0 || dt > 1) throw new RangeError('QA step must be 0..1 seconds');
+    if (ready) {
+      const steps = Math.max(1, Math.ceil(dt / 0.05));
+      for (let i = 0; i < steps; i++) advanceDemo(dt / steps);
+    }
+    renderer.shadowMap.needsUpdate = true;
+    renderFrame();
+  },
+  getStats: () => {
+    const buffer = renderer.getDrawingBufferSize(new THREE.Vector2());
+    return { fps: currentFps, frameMs, triangles: Math.round(totalTriangles), squadCount: squadUnits.length,
+      profile: qualityKey, seed, pixelRatio, drawingWidth: buffer.x, drawingHeight: buffer.y, shadowSize,
+      ao: useAO, bloom: useBloom, packedArm: quality.arm, renderCalls, renderTriangles,
+      particles: vfx?.particles.length ?? 0, particleLimit: quality.particleLimit,
+      pooledLights: quality.lights, handAttached: squadUnits.filter(u => u.handAttached).length,
+      textureCount: renderer.info.memory.textures };
+  },
 };
 
 init().catch((err) => {
