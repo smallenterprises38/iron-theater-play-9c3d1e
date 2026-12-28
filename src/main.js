@@ -26,33 +26,33 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.04;
+renderer.toneMappingExposure = 1.05;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 
 const scene = new THREE.Scene();
 // Warm European late-afternoon atmospheric haze (ZERO cyan/teal!)
 scene.background = new THREE.Color('#9ea49b');
-scene.fog = new THREE.FogExp2('#a7ab9f', 0.0034);
+scene.fog = new THREE.FogExp2('#8e8c80', 0.0022);
 
 const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.5, 420);
 
 // --- LIGHTING: Warm Late-Afternoon Sun + Hemisphere Fill + Real Poly Haven HDRI IBL ---
-const sun = new THREE.DirectionalLight(0xffe6c4, 3.15);
-sun.position.set(78, 62, 50);
+const sun = new THREE.DirectionalLight(0xffe0b2, 3.25);
+sun.position.set(96, 56, 54);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
 sun.shadow.camera.near = 10;
-sun.shadow.camera.far = 260;
-const S_EXT = 118;
+sun.shadow.camera.far = 320;
+const S_EXT = 115;
 sun.shadow.camera.left = -S_EXT;
 sun.shadow.camera.right = S_EXT;
 sun.shadow.camera.top = S_EXT;
 sun.shadow.camera.bottom = -S_EXT;
-sun.shadow.bias = -0.00045;
-sun.shadow.normalBias = 0.045;
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.035;
 scene.add(sun);
 
-const hemi = new THREE.HemisphereLight(0xcdd2c6, 0x3e4234, 0.48);
+const hemi = new THREE.HemisphereLight(0xb8c0b4, 0x24281d, 0.30);
 scene.add(hemi);
 
 // --- ELEVATED BIRD'S-EYE TACTICAL CAMERA CONTROLLER ---
@@ -186,7 +186,10 @@ async function boot() {
     const hdrTex = await loadHDR('./assets/hdri/environment.hdr');
     const envRT = pmrem.fromEquirectangular(hdrTex);
     scene.environment = envRT.texture;
-    scene.environmentIntensity = 0.78;
+    scene.environmentIntensity = 0.40;
+    scene.background = envRT.texture;
+    scene.backgroundBlurriness = 0.06;
+    scene.backgroundIntensity = 0.88;
     hdrTex.dispose();
     pmrem.dispose();
 
@@ -239,7 +242,7 @@ async function boot() {
     setProgress(95, 'Deploying armored & infantry formations...');
     const vfx = new VFXManager(scene, texLoader);
     const audio = new CombatAudio();
-    const visualFactory = new UnitVisualFactory(scene, models);
+    const visualFactory = new UnitVisualFactory(scene, models, texLoader);
     let hud = null;
     let paused = false;
     const sim = new BattlefieldSim(scene, visualFactory, village.buildings, vfx, audio, (msg, fac) => {

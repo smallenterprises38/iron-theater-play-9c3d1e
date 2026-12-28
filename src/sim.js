@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { getHeight, getRiverX, getRiverHalfWidth, BRIDGES, HALF_WORLD, isInWater } from './terrain.js';
+import { getHeight, getGroundHeight, getRiverX, getRiverHalfWidth, BRIDGES, HALF_WORLD, WATER_LEVEL, isInWater, isOnBridge } from './terrain.js';
 
 export const SECTORS = [
   { id: 'west',    name: 'West Town',       x: -44, z: -2,  owner: 'ally',  capture: 100 },
@@ -129,7 +129,7 @@ export class BattlefieldSim {
     this.spawnSquad('ally', -22, -48, 4);       // North Bridge infantry
 
     // OPPOSING FORCE (East side contesting Central Viaduct, Kestrel East & North Bridge)
-    this.spawnUnit('mbt',   'enemy',  16,  1.2); // Opposing MBT contesting Viaduct!
+    this.spawnUnit('mbt',   'enemy',  17,  0.6); // Opposing MBT contesting Viaduct!
     this.spawnUnit('ifv',   'enemy',  28, -5.0);
     this.spawnUnit('recon', 'enemy',  26, -51);
     this.spawnUnit('spg',   'enemy',  66, -12);
@@ -255,12 +255,47 @@ export class BattlefieldSim {
     };
   }
 
+  _isBlockedWater(x, z, radius = 1.0) {
+    const br = isOnBridge(x, z);
+    if (br) {
+      const maxLat = Math.max(0.8, Math.min(1.8, br.width * 0.5 - radius - 0.85));
+      return Math.abs(z - br.z) > maxLat + 0.35;
+    }
+    if (isInWater(x, z)) return true;
+    const margin = radius >= 1.5 ? 0.55 : 0.25;
+    if (getGroundHeight(x, z) < WATER_LEVEL + margin) return true;
+    if (radius >= 1.5) {
+      const r = radius * 0.68;
+      if (isInWater(x + r, z) || isInWater(x - r, z) || isInWater(x, z + r) || isInWater(x, z - r)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  _clampToBridgeIfOn(u) {
+    const br = isOnBridge(u.x, u.z);
+    if (br) {
+      const maxLat = Math.max(0.8, Math.min(1.8, br.width * 0.5 - u.radius - 0.85));
+      u.z = THREE.MathUtils.clamp(u.z, br.z - maxLat, br.z + maxLat);
+    }
+  }
+
   _steerWaypoint(u, tx, tz) {
-    // If target is on the opposite bank of the river, route via nearest bridge!
+    // Strict bridge centerline approach & crossing so vehicles NEVER drive off bridges into water!
     const uRx = getRiverX(u.z);
     const tRx = getRiverX(tz);
     const uSide = u.x < uRx ? -1 : 1;
     const tSide = tx < tRx ? -1 : 1;
+    const laneOff = THREE.MathUtils.clamp(((u.id % 3) - 1) * 0.95, -1.6, 1.6);
+
+    const curB = isOnBridge(u.x, u.z);
+    if (curB && uSide !== tSide) {
+      const bRx = getRiverX(curB.z);
+      const exitX = bRx - uSide * (getRiverHalfWidth(curB.z) + 10.0);
+      return { x: exitX, z: curB.z + laneOff };
+    }
+
     if (uSide !== tSide) {
       let bestB = BRIDGES[0];
       let bestD = Infinity;
@@ -269,13 +304,13 @@ export class BattlefieldSim {
         if (d < bestD) { bestD = d; bestB = b; }
       }
       const bRx = getRiverX(bestB.z);
-      const approachX = bRx + uSide * (getRiverHalfWidth(bestB.z) + 7.5);
-      // If not yet lined up with bridge Z, head to bridge approach first
-      if (Math.abs(u.z - bestB.z) > bestB.width * 0.42 && Math.abs(u.x - bRx) > getRiverHalfWidth(bestB.z) + 2) {
-        return { x: approachX, z: bestB.z + (u.id % 3 - 1) * 1.4 };
+      const rw = getRiverHalfWidth(bestB.z);
+      const approachX = bRx + uSide * (rw + 10.5);
+      // Must line up strictly within ±1.8m of bridge centerline BEFORE entering bridge deck!
+      if (Math.abs(u.z - bestB.z) > 1.85 && Math.abs(u.x - bRx) > rw + 3.5) {
+        return { x: approachX, z: bestB.z + laneOff };
       }
-      // Cross straight across bridge deck
-      return { x: bRx - uSide * (getRiverHalfWidth(bestB.z) + 8.5), z: bestB.z + (u.id % 3 - 1) * 1.2 };
+      return { x: bRx - uSide * (rw + 10.0), z: bestB.z + laneOff };
     }
     return { x: tx, z: tz };
   }
@@ -370,8 +405,8 @@ export class BattlefieldSim {
           const spd = u.speed * (u.inCombat ? 0.65 : 1.0);
           const nx = u.x + Math.sin(u.yaw) * spd * dt;
           const nz = u.z + Math.cos(u.yaw) * spd * dt;
-          // Prevent walking into deep river water or inside intact buildings
-          let blocked = isInWater(nx, nz);
+          // Prevent driving/walking into river water, off bridge edges, or inside buildings
+          let blocked = this._isBlockedWater(nx, nz, u.radius);
           if (!blocked) {
             for (const b of this.buildings) {
               if (Math.hypot(nx - b.x, nz - b.z) < b.radius + u.radius * 0.7) {
@@ -385,6 +420,7 @@ export class BattlefieldSim {
             u.vz = (nz - u.z) / dt;
             u.x = THREE.MathUtils.clamp(nx, -HALF_WORLD + 5, HALF_WORLD - 5);
             u.z = THREE.MathUtils.clamp(nz, -HALF_WORLD + 5, HALF_WORLD - 5);
+            this._clampToBridgeIfOn(u);
           } else {
             // Slide around obstacle smoothly
             u.yaw += 0.9 * dt;
@@ -397,7 +433,7 @@ export class BattlefieldSim {
         u.vx *= 0.8; u.vz *= 0.8;
       }
 
-      // Soft unit separation
+      // Soft unit separation (river & bridge-parapet safe!)
       for (const other of this.units) {
         if (other === u || other.dead) continue;
         const dx = u.x - other.x, dz = u.z - other.z;
@@ -405,8 +441,13 @@ export class BattlefieldSim {
         const minD = u.radius + other.radius + 0.6;
         if (d > 0.01 && d < minD) {
           const push = (minD - d) * 1.4 * dt;
-          u.x += (dx / d) * push;
-          u.z += (dz / d) * push;
+          const px = u.x + (dx / d) * push;
+          const pz = u.z + (dz / d) * push;
+          if (!this._isBlockedWater(px, pz, u.radius)) {
+            u.x = px;
+            u.z = pz;
+            this._clampToBridgeIfOn(u);
+          }
         }
       }
 

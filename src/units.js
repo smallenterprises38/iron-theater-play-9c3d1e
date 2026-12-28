@@ -2,14 +2,17 @@ import * as THREE from 'three';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { getHeight, getTerrainNormal } from './terrain.js';
 
-// Realistic military camo tints (NATO weathered olive-sage vs Opposing weathered earth-russet)
+// Realistic military camo tints (NATO weathered olive-drab vs Opposing weathered russet-charcoal)
 const FACTION_TINT = {
-  ally:  new THREE.Color('#6f8060'),
-  enemy: new THREE.Color('#7c5c4b'),
+  ally:  new THREE.Color('#6b7b58'),
+  enemy: new THREE.Color('#785848'),
 };
-const WRECK_TINT = new THREE.Color('#242220');
+const ARMOR_TINT = {
+  ally:  new THREE.Color('#84946a'),
+  enemy: new THREE.Color('#8c6252'),
+};
+const WRECK_TINT = new THREE.Color('#22201e');
 
-// Soft radial contact AO shadow disc texture (generated once on offscreen canvas)
 let _aoTex = null;
 function getContactAOTex() {
   if (_aoTex) return _aoTex;
@@ -17,9 +20,9 @@ function getContactAOTex() {
   c.width = 64; c.height = 64;
   const ctx = c.getContext('2d');
   const g = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
-  g.addColorStop(0, 'rgba(10, 12, 9, 0.62)');
-  g.addColorStop(0.6, 'rgba(10, 12, 9, 0.28)');
-  g.addColorStop(1, 'rgba(10, 12, 9, 0.0)');
+  g.addColorStop(0, 'rgba(8, 10, 7, 0.70)');
+  g.addColorStop(0.6, 'rgba(8, 10, 7, 0.34)');
+  g.addColorStop(1, 'rgba(8, 10, 7, 0.0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 64, 64);
   _aoTex = new THREE.CanvasTexture(c);
@@ -56,13 +59,72 @@ function makeSelectRing(radius, faction) {
   return m;
 }
 
+function prepArmorTex(loader, path, isColor = true, rep = 3) {
+  const t = loader.load(path);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(rep, rep);
+  t.anisotropy = 8;
+  if (isColor) t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 export class UnitVisualFactory {
-  constructor(scene, models) {
+  constructor(scene, models, texLoader = null) {
     this.scene = scene;
     this.models = models;
     this.group = new THREE.Group();
     this.group.name = 'Units';
     scene.add(this.group);
+
+    // Load real Poly Haven PBR green_metal_rust texture set for gritty weathered tank/IFV/SPG armor
+    if (texLoader) {
+      this.armorDiff = prepArmorTex(texLoader, './assets/textures/green_metal_rust_diff.jpg', true, 4);
+      this.armorNor  = prepArmorTex(texLoader, './assets/textures/green_metal_rust_nor.jpg', false, 4);
+      this.armorArm  = prepArmorTex(texLoader, './assets/textures/green_metal_rust_arm.jpg', false, 4);
+    }
+  }
+
+  _applyWeatheredArmor(mesh, faction, matsToTint) {
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    const orig = mesh.material;
+    const mName = (orig && orig.name) ? orig.name : '';
+
+    if (mName === 'ArmorMat') {
+      const m = new THREE.MeshStandardMaterial({
+        name: 'ArmorMat',
+        color: ARMOR_TINT[faction].clone(),
+        map: this.armorDiff || (orig ? orig.map : null),
+        normalMap: this.armorNor || null,
+        normalScale: new THREE.Vector2(1.15, 1.15),
+        roughnessMap: this.armorArm || null,
+        aoMap: this.armorArm || null,
+        aoMapIntensity: 0.75,
+        roughness: 0.86,
+        metalness: 0.24,
+      });
+      mesh.material = m;
+      matsToTint.push(m);
+    } else if (mName === 'TrackMat') {
+      const m = orig.clone();
+      m.color.setHex(0x3a342c); // Mud-darkened weathered tracks
+      m.roughness = 0.94;
+      m.metalness = 0.22;
+      mesh.material = m;
+      matsToTint.push(m);
+    } else if (mName === 'GunmetalMat') {
+      const m = orig.clone();
+      m.color.setHex(0x383c38);
+      m.roughness = 0.50;
+      m.metalness = 0.68;
+      mesh.material = m;
+      matsToTint.push(m);
+    } else {
+      const m = orig.clone();
+      m.roughness = Math.max(m.roughness ?? 0.7, 0.68);
+      mesh.material = m;
+      matsToTint.push(m);
+    }
   }
 
   createUnitVisual(unit) {
@@ -70,10 +132,9 @@ export class UnitVisualFactory {
     const tint = FACTION_TINT[unit.faction];
 
     if (unit.kind === 'infantry') {
-      // REAL RIGGED HUMAN SOLDIER (Mixamo Soldier.glb + SkeletonUtils.clone + 3D M4/HK416 Rifle)
+      // REAL RIGGED HUMAN SOLDIER (Mixamo Soldier.glb + SkeletonUtils.clone + full-scale 3D Assault Rifle)
       const soldier = SkeletonUtils.clone(this.models.soldier.scene);
-      soldier.scale.setScalar(1.02); // ~1.86m realistic human height
-      // Soldier.glb faces -Z by default; rotate +PI so local forward is +Z
+      soldier.scale.setScalar(1.04); // ~1.88m realistic human height
       soldier.rotation.y = Math.PI;
 
       let rightHandBone = null;
@@ -84,16 +145,15 @@ export class UnitVisualFactory {
         if (o.isMesh) {
           o.castShadow = true;
           o.receiveShadow = true;
-          // Clone material per faction/unit so we can tint uniform & scorch independently
           o.material = o.material.clone();
           if (o.material.name && o.material.name.includes('Visor')) {
-            o.material.color.setHex(0x1f221e);
-            o.material.roughness = 0.35;
-            o.material.metalness = 0.4;
+            o.material.color.setHex(0x1a1d19);
+            o.material.roughness = 0.30;
+            o.material.metalness = 0.45;
           } else {
             o.material.color.copy(tint);
-            o.material.roughness = 0.84;
-            o.material.metalness = 0.12;
+            o.material.roughness = 0.86;
+            o.material.metalness = 0.10;
           }
           matsToTint.push(o.material);
         }
@@ -108,13 +168,23 @@ export class UnitVisualFactory {
         }
       });
 
-      // Attach detailed 3D assault rifle directly to right hand bone!
+      // Attach full-size 3D M4/HK416 assault rifle to right hand bone!
+      // NOTE: Mixamo Character armature has scale 0.01 (cm), so bone-local scale 118 = ~1.18m world rifle!
       if (rightHandBone && this.models.rifle) {
         const rifle = this.models.rifle.clone();
-        rifle.scale.setScalar(1.05);
-        rifle.position.set(0.02, 0.08, 0.04);
-        rifle.rotation.set(Math.PI * 0.46, 0.12, -Math.PI * 0.08);
-        rifle.traverse((o) => { if (o.isMesh) { o.castShadow = true; } });
+        rifle.scale.setScalar(92);
+        rifle.position.set(2.0, 9.5, 4.0);
+        rifle.rotation.set(Math.PI * 0.36, 0.22, -Math.PI * 0.08);
+        rifle.traverse((o) => {
+          if (o.isMesh) {
+            o.castShadow = true;
+            o.receiveShadow = true;
+            o.material = o.material.clone();
+            o.material.color.setHex(0x262927);
+            o.material.roughness = 0.46;
+            o.material.metalness = 0.72;
+          }
+        });
         rightHandBone.add(rifle);
       }
 
@@ -145,7 +215,7 @@ export class UnitVisualFactory {
         ring,
         mats: matsToTint,
         recoil: 0,
-        muzzleLocal: new THREE.Vector3(0.22, 1.38, 0.95),
+        muzzleLocal: new THREE.Vector3(0.24, 1.38, 1.05),
       };
     }
 
@@ -159,7 +229,6 @@ export class UnitVisualFactory {
     let muzzleLocal = new THREE.Vector3(0, 2.0, 5.5);
 
     if (unit.kind === 'recon') {
-      // Real Cesium PBR Cougar MRAP with native 'Drive' wheel animation!
       const mrap = SkeletonUtils.clone(this.models.reconMrap.scene);
       mrap.scale.setScalar(0.84);
       mrap.traverse((o) => {
@@ -168,6 +237,7 @@ export class UnitVisualFactory {
           o.receiveShadow = true;
           o.material = o.material.clone();
           o.material.color.lerp(tint, 0.45);
+          o.material.roughness = Math.max(o.material.roughness ?? 0.65, 0.72);
           matsToTint.push(o.material);
         }
       });
@@ -196,12 +266,7 @@ export class UnitVisualFactory {
 
       const hull = hullSrc.clone();
       hull.traverse((o) => {
-        if (o.isMesh) {
-          o.castShadow = true; o.receiveShadow = true;
-          o.material = o.material.clone();
-          if (o.material.name === 'ArmorMat') o.material.color.copy(tint);
-          matsToTint.push(o.material);
-        }
+        if (o.isMesh) this._applyWeatheredArmor(o, unit.faction, matsToTint);
       });
       hullWrap.add(hull);
 
@@ -209,12 +274,7 @@ export class UnitVisualFactory {
       turretWrap.position.set(pivot[0], pivot[1], pivot[2]);
       const turr = turrSrc.clone();
       turr.traverse((o) => {
-        if (o.isMesh) {
-          o.castShadow = true; o.receiveShadow = true;
-          o.material = o.material.clone();
-          if (o.material.name === 'ArmorMat') o.material.color.copy(tint);
-          matsToTint.push(o.material);
-        }
+        if (o.isMesh) this._applyWeatheredArmor(o, unit.faction, matsToTint);
       });
       turretWrap.add(turr);
       hullWrap.add(turretWrap);
@@ -255,7 +315,6 @@ export class UnitVisualFactory {
         v.meshRoot.rotation.x = THREE.MathUtils.lerp(v.meshRoot.rotation.x, Math.PI * 0.48, dt * 6);
         v.meshRoot.position.y = THREE.MathUtils.lerp(v.meshRoot.position.y, 0.14, dt * 6);
       } else {
-        // Scorched tank wreck
         if (!v._wrecked) {
           v._wrecked = true;
           for (const m of v.mats) {
@@ -269,7 +328,6 @@ export class UnitVisualFactory {
       return;
     }
 
-    // Recoil recovery
     if (v.recoil > 0) v.recoil = Math.max(0, v.recoil - dt * 3.8);
 
     if (unit.kind === 'infantry') {
@@ -287,14 +345,12 @@ export class UnitVisualFactory {
         v.mixer.timeScale = want === 'Run' ? 1.15 : want === 'Walk' ? 1.05 : 0.85;
         v.mixer.update(dt);
       }
-      // Tactical crouch when stationary in combat / cover!
       const crouch = (spd < 0.4 && unit.inCombat) ? -0.28 : 0.0;
       v.meshRoot.position.y = THREE.MathUtils.lerp(v.meshRoot.position.y, crouch, dt * 8);
       if (v.spineBone) {
         v.spineBone.rotation.x = THREE.MathUtils.lerp(v.spineBone.rotation.x, crouch < -0.1 ? 0.24 - v.recoil * 0.14 : 0, dt * 10);
       }
     } else {
-      // Align vehicle hull smoothly to terrain normal (realistic pitch & roll over hills!)
       const n = getTerrainNormal(unit.x, unit.z);
       const fwd = new THREE.Vector3(Math.sin(unit.yaw), 0, Math.cos(unit.yaw));
       const right = new THREE.Vector3().crossVectors(n, fwd).normalize();
@@ -308,7 +364,6 @@ export class UnitVisualFactory {
         while (relYaw > Math.PI) relYaw -= Math.PI * 2;
         while (relYaw < -Math.PI) relYaw += Math.PI * 2;
         v.turret.rotation.y = relYaw;
-        // Subtle barrel recoil kick
         const baseZ = unit.kind === 'mbt' ? 0.25 : unit.kind === 'ifv' ? -0.05 : -0.85;
         v.turret.position.z = baseZ - v.recoil * 0.35;
       }

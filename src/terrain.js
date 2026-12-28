@@ -139,6 +139,32 @@ function prepTex(loader, path, isColor = true, repeat = 1) {
   return t;
 }
 
+// Organic woodland grove centers around valley flanks & ridges
+const GROVE_CENTERS = [
+  { x: -72, z: -64, r: 22, pineBias: 0.78 },
+  { x: -78, z: -18, r: 20, pineBias: 0.68 },
+  { x: -74, z:  32, r: 22, pineBias: 0.72 },
+  { x: -42, z:  64, r: 20, pineBias: 0.45 },
+  { x: -16, z: -74, r: 18, pineBias: 0.60 },
+  { x:  66, z: -68, r: 22, pineBias: 0.80 },
+  { x:  74, z: -20, r: 20, pineBias: 0.65 },
+  { x:  72, z:  28, r: 22, pineBias: 0.72 },
+  { x:  44, z:  68, r: 20, pineBias: 0.50 },
+  { x: -58, z:  10, r: 15, pineBias: 0.55 },
+  { x:  58, z: -38, r: 15, pineBias: 0.62 },
+  { x:  18, z:  56, r: 16, pineBias: 0.48 },
+];
+
+function getGroveMask(x, z) {
+  let m = 0;
+  for (const g of GROVE_CENTERS) {
+    const d2 = (x - g.x) ** 2 + (z - g.z) ** 2;
+    const v = Math.exp(-d2 / (g.r * g.r * 0.65));
+    if (v > m) m = v;
+  }
+  return m;
+}
+
 const VERT_COMMON = [
   '#include <common>',
   'attribute vec4 aSplat;',
@@ -183,27 +209,35 @@ const FRAG_COMMON = [
 ].join('\n');
 
 const FRAG_MAP = [
-  'vec2 uvA = vWorldPos.xz * 0.11;',
-  'vec2 uvB = vWorldPos.xz * 0.037 + vec2(3.1, 7.4);',
-  'vec2 uvRoad = vWorldPos.xz * 0.19;',
-  'vec3 cGrass  = mix(texture2D(uGrass, uvA).rgb, texture2D(uGrass, uvB * 1.4).rgb, 0.38);',
-  'vec3 cForest = mix(texture2D(uForest, uvA * 1.05).rgb, texture2D(uForest, uvB).rgb, 0.35);',
+  'vec2 uvA = vWorldPos.xz * 0.12;',
+  'vec2 uvB = vWorldPos.xz * 0.039 + vec2(3.1, 7.4);',
+  'vec2 uvRoad = vWorldPos.xz * 0.21;',
+  'vec3 cGrass  = mix(texture2D(uGrass, uvA).rgb, texture2D(uGrass, uvB * 1.4).rgb, 0.42);',
+  'vec3 cForest = mix(texture2D(uForest, uvA * 1.05).rgb, texture2D(uForest, uvB).rgb, 0.38);',
   'vec3 cMud    = texture2D(uMud, uvA * 1.15).rgb;',
   'vec3 cRock   = mix(texture2D(uRock, uvA * 0.9).rgb, texture2D(uRock, uvB * 1.1).rgb, 0.4);',
-  'vec3 cRoad   = texture2D(uRoad, uvRoad).rgb * 0.92;',
-  'float macro = vnoise(vWorldPos.xz * 0.025);',
+  'vec3 cRoad   = texture2D(uRoad, uvRoad).rgb;',
+  'float macro = vnoise(vWorldPos.xz * 0.024);',
   'float micro = vnoise(vWorldPos.xz * 0.095 + 12.0);',
-  'cGrass *= mix(vec3(0.42, 0.56, 0.34), vec3(0.64, 0.70, 0.44), macro * 0.7 + micro * 0.3);',
-  'cForest *= vec3(0.58, 0.64, 0.48);',
-  'cRoad *= vec3(0.72, 0.70, 0.66);',
+  // Authentic rich dark European olive-green meadow grass (ZERO pale beige!)
+  'cGrass  *= mix(vec3(0.28, 0.39, 0.20), vec3(0.44, 0.52, 0.27), macro * 0.65 + micro * 0.35);',
+  // Rich dark woodland floor under groves
+  'cForest *= vec3(0.36, 0.40, 0.26);',
+  // Dark damp riverbank mud & dirt verges
+  'cMud    *= vec3(0.44, 0.38, 0.31);',
+  // Darker weathered European cobblestone street
+  'cRoad   *= vec3(0.54, 0.51, 0.46);',
   'vec4 w = vSplat;',
+  // Subtle mud/dirt verge along road shoulders
+  'float verge = smoothstep(0.04, 0.35, w.b) * (1.0 - smoothstep(0.42, 0.80, w.b));',
   'vec3 col = cGrass * w.r + cForest * w.g + cRoad * w.b + cMud * w.a;',
+  'col = mix(col, cMud * 0.92, verge * 0.55);',
   'float slope = clamp((1.0 - vWorldNorm.y) * 3.8 - 0.25, 0.0, 1.0);',
-  'col = mix(col, cRock * 0.88, slope * (1.0 - w.b * 0.8));',
-  'float wet = 1.0 - smoothstep(-1.4, 0.35, vWorldPos.y);',
-  'col *= mix(1.0, 0.52, wet);',
-  'float cloud = vnoise(vWorldPos.xz * 0.014 + vec2(1.7, 2.3));',
-  'col *= mix(0.86, 1.06, cloud);',
+  'col = mix(col, cRock * 0.72, slope * (1.0 - w.b * 0.8));',
+  'float wet = 1.0 - smoothstep(-1.4, 0.45, vWorldPos.y);',
+  'col *= mix(1.0, 0.42, wet);',
+  'float cloud = vnoise(vWorldPos.xz * 0.015 + vec2(1.7, 2.3));',
+  'col *= mix(0.84, 1.06, cloud);',
   'diffuseColor.rgb *= col;'
 ].join('\n');
 
@@ -230,10 +264,11 @@ export function buildTerrainAndEnvironment(scene, texLoader, models) {
     const distR = Math.abs(x - rx);
 
     const road = (distR > rw + 1.5) ? getRoadFactor(x, z) : 0;
-    const riverMud = Math.max(0, Math.min(1, 1.0 - (distR - rw * 0.7) / 6.5));
+    const riverMud = Math.max(0, Math.min(1, 1.0 - (distR - rw * 0.72) / 6.2));
     const forestNoise = fbm(x * 0.032 + 5.1, z * 0.032 - 8.2, 3);
-    const forest = Math.max(0, Math.min(1, (forestNoise - 0.42) * 2.4)) * (1 - road) * (1 - riverMud);
-    const grass = Math.max(0.05, 1.0 - road - riverMud - forest * 0.75);
+    const grove = getGroveMask(x, z);
+    const forest = Math.max(0, Math.min(1, Math.max((forestNoise - 0.44) * 2.1, grove * 1.15))) * (1 - road) * (1 - riverMud);
+    const grass = Math.max(0.05, 1.0 - road - riverMud - forest * 0.80);
 
     const sum = grass + forest + road + riverMud + 1e-5;
     splats[i * 4 + 0] = grass / sum;
@@ -253,10 +288,10 @@ export function buildTerrainAndEnvironment(scene, texLoader, models) {
 
   const terrainMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.90,
+    roughness: 0.92,
     metalness: 0.02,
     normalMap: tGrassNor,
-    normalScale: new THREE.Vector2(0.85, 0.85),
+    normalScale: new THREE.Vector2(0.95, 0.95),
   });
 
   terrainMat.onBeforeCompile = (shader) => {
@@ -278,39 +313,41 @@ export function buildTerrainAndEnvironment(scene, texLoader, models) {
   terrainMesh.name = 'Terrain';
   group.add(terrainMesh);
 
-  // Realistic animated river water
+  // Realistic animated dark European river water
   const waterGeo = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, 64, 64);
   waterGeo.rotateX(-Math.PI / 2);
   const waterNor = prepTex(texLoader, './assets/textures/aerial_grass_rock_nor.jpg', false, 18);
   const waterMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#24322b'),
-    roughness: 0.16,
-    metalness: 0.32,
+    color: new THREE.Color('#1d2a23'),
+    roughness: 0.14,
+    metalness: 0.36,
     normalMap: waterNor,
-    normalScale: new THREE.Vector2(0.32, 0.32),
+    normalScale: new THREE.Vector2(0.36, 0.36),
     transparent: true,
-    opacity: 0.88,
-    envMapIntensity: 1.35,
+    opacity: 0.90,
+    envMapIntensity: 1.25,
   });
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
   waterMesh.position.y = WATER_LEVEL;
   waterMesh.receiveShadow = true;
   group.add(waterMesh);
 
-  // Detailed stone arch bridges
+  // Detailed weathered stone arch bridges
   const matStone = new THREE.MeshStandardMaterial({
     map: prepTex(texLoader, './assets/textures/castle_wall_slates_diff.jpg', true, 2),
     normalMap: prepTex(texLoader, './assets/textures/castle_wall_slates_nor.jpg', false, 2),
     roughnessMap: prepTex(texLoader, './assets/textures/castle_wall_slates_arm.jpg', false, 2),
-    roughness: 0.88, metalness: 0.05,
+    color: 0xa29c90,
+    roughness: 0.90, metalness: 0.05,
   });
   const matCobble = new THREE.MeshStandardMaterial({
     map: prepTex(texLoader, './assets/textures/cobblestone_02_diff.jpg', true, 4),
     normalMap: prepTex(texLoader, './assets/textures/cobblestone_02_nor.jpg', false, 4),
-    roughness: 0.85, metalness: 0.04,
+    color: 0x7c776c,
+    roughness: 0.88, metalness: 0.04,
   });
   const matSandbag = new THREE.MeshStandardMaterial({
-    color: 0x9c8c6e, roughness: 0.94, metalness: 0.02,
+    color: 0x85775b, roughness: 0.95, metalness: 0.02,
   });
 
   for (const b of BRIDGES) {
@@ -358,7 +395,7 @@ export function buildTerrainAndEnvironment(scene, texLoader, models) {
       const ramp = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.55, b.width - 0.4), matCobble);
       ramp.position.set(endSide * (span * 0.5 + 1.8), b.deckY - 0.48, 0);
       ramp.rotation.z = -endSide * 0.08;
-      ramp.receiveShadow = true;
+      ramp.castShadow = true; ramp.receiveShadow = true;
       bg.add(ramp);
     }
 
@@ -373,11 +410,11 @@ export function buildTerrainAndEnvironment(scene, texLoader, models) {
     group.add(bg);
   }
 
-  // Trees, Poly Haven shrubs, boulders & instanced meadow grass
+  // Dense organic woodland groves (Pine + Oak), shrubs & boulders
   let seed = 1337;
   const rand = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
 
-  const isClearForProp = (x, z, pad = 5.5) => {
+  const isClearForProp = (x, z, pad = 5.2) => {
     if (Math.abs(x) > HALF_WORLD - 6 || Math.abs(z) > HALF_WORLD - 6) return false;
     if (getRoadFactor(x, z) > 0.08) return false;
     const rx = getRiverX(z);
@@ -386,60 +423,119 @@ export function buildTerrainAndEnvironment(scene, texLoader, models) {
     return true;
   };
 
+  // Natural warm-olive color multipliers for pine needles (cancels blue-teal channel -> deep dark conifer green!)
+  const pineTintPalette = [0x888f42, 0x7b853b, 0x929648, 0x737d37];
+
   const treePositions = [];
-  for (let attempt = 0; attempt < 650 && treePositions.length < 96; attempt++) {
-    const x = (rand() * 2 - 1) * (HALF_WORLD - 8);
-    const z = (rand() * 2 - 1) * (HALF_WORLD - 8);
-    if (!isClearForProp(x, z, 5.2)) continue;
+  // 1) Dense overlapping woodland groves around GROVE_CENTERS
+  for (const g of GROVE_CENTERS) {
+    let placedInGrove = 0;
+    for (let attempt = 0; attempt < 95 && placedInGrove < 11; attempt++) {
+      const ang = rand() * Math.PI * 2;
+      const rad = Math.sqrt(rand()) * g.r;
+      const x = g.x + Math.cos(ang) * rad;
+      const z = g.z + Math.sin(ang) * rad;
+      if (!isClearForProp(x, z, 5.0)) continue;
+      let tooClose = false;
+      for (const tp of treePositions) {
+        if ((tp.x - x) ** 2 + (tp.z - z) ** 2 < 17) { tooClose = true; break; }
+      }
+      if (tooClose) continue;
+      treePositions.push({ x, z, isPine: rand() < g.pineBias });
+      placedInGrove++;
+    }
+  }
+  // 2) A few organic edge/ridge trees to tie the valley together
+  for (let attempt = 0; attempt < 260 && treePositions.length < 152; attempt++) {
+    const x = (rand() * 2 - 1) * (HALF_WORLD - 9);
+    const z = (rand() * 2 - 1) * (HALF_WORLD - 9);
+    if (!isClearForProp(x, z, 5.5)) continue;
     const fn = fbm(x * 0.036 + 5.1, z * 0.036 - 8.2, 3);
-    if (fn < 0.43 && rand() > 0.14) continue;
+    if (fn < 0.48 && rand() > 0.10) continue;
     let tooClose = false;
     for (const tp of treePositions) {
-      if ((tp.x - x) ** 2 + (tp.z - z) ** 2 < 34) { tooClose = true; break; }
+      if ((tp.x - x) ** 2 + (tp.z - z) ** 2 < 24) { tooClose = true; break; }
     }
     if (tooClose) continue;
-    treePositions.push({ x, z, isPine: (fn > 0.56 || getGroundHeight(x, z) > 5.5) ? rand() < 0.72 : rand() < 0.38 });
+    treePositions.push({ x, z, isPine: (fn > 0.56 || getGroundHeight(x, z) > 5.5) ? rand() < 0.72 : rand() < 0.40 });
   }
 
-  for (const tp of treePositions) {
+  for (let ti = 0; ti < treePositions.length; ti++) {
+    const tp = treePositions[ti];
     const src = tp.isPine ? models.pineTree : models.oakTree;
     if (!src) continue;
     const clone = src.clone();
-    const sc = (tp.isPine ? 0.85 : 0.82) + rand() * 0.42;
-    clone.scale.set(sc, sc * (0.92 + rand() * 0.2), sc);
-    clone.position.set(tp.x, getGroundHeight(tp.x, tp.z) - 0.15, tp.z);
+    const sc = (tp.isPine ? 0.88 : 0.84) + rand() * 0.44;
+    clone.scale.set(sc, sc * (0.90 + rand() * 0.24), sc);
+    clone.position.set(tp.x, getGroundHeight(tp.x, tp.z) - 0.18, tp.z);
     clone.rotation.y = rand() * Math.PI * 2;
+    const pineHex = pineTintPalette[ti % pineTintPalette.length];
+    const oakShade = new THREE.Color().setHSL(0.24 + (rand() - 0.5) * 0.04, 0.34, 0.24 + rand() * 0.06);
     clone.traverse((o) => {
       if (o.isMesh) {
         o.castShadow = true;
         o.receiveShadow = true;
+        if (o.geometry && !o.geometry.attributes.normal) {
+          o.geometry.computeVertexNormals();
+        }
+        const mName = (o.material && o.material.name) ? o.material.name : '';
+        if (tp.isPine && (mName.includes('Foliage') || mName.includes('Pine'))) {
+          o.material = o.material.clone();
+          o.material.color.setHex(pineHex);
+          o.material.roughness = 0.90;
+          o.material.metalness = 0.0;
+        } else if (!tp.isPine && (mName.includes('Foliage') || mName.includes('Oak'))) {
+          o.material = o.material.clone();
+          o.material.color.copy(oakShade);
+          o.material.roughness = 0.88;
+          o.material.metalness = 0.0;
+        }
       }
     });
     group.add(clone);
   }
 
+  // Shrubs clustered organically near woodland edges & riverbanks
   if (models.shrub) {
     let placedShrubs = 0;
-    for (let attempt = 0; attempt < 360 && placedShrubs < 56; attempt++) {
-      const x = (rand() * 2 - 1) * (HALF_WORLD - 10);
-      const z = (rand() * 2 - 1) * (HALF_WORLD - 10);
-      if (getRoadFactor(x, z) > 0.15) continue;
+    for (let attempt = 0; attempt < 420 && placedShrubs < 64; attempt++) {
+      let x, z;
+      if (placedShrubs < 42 && treePositions.length > 0) {
+        const tp = treePositions[Math.floor(rand() * treePositions.length)];
+        const ang = rand() * Math.PI * 2;
+        const rad = 2.4 + rand() * 4.2;
+        x = tp.x + Math.cos(ang) * rad;
+        z = tp.z + Math.sin(ang) * rad;
+      } else {
+        x = (rand() * 2 - 1) * (HALF_WORLD - 10);
+        z = (rand() * 2 - 1) * (HALF_WORLD - 10);
+      }
+      if (Math.abs(x) > HALF_WORLD - 8 || Math.abs(z) > HALF_WORLD - 8) continue;
+      if (getRoadFactor(x, z) > 0.12) continue;
       if (getGroundHeight(x, z) < WATER_LEVEL + 0.45) continue;
       if (Math.abs(x + 2) < 28 && Math.abs(z) < 16) continue;
       const sh = models.shrub.clone();
-      const sc = 0.75 + rand() * 0.85;
+      const sc = 0.72 + rand() * 0.78;
       sh.scale.setScalar(sc);
-      sh.position.set(x, getGroundHeight(x, z) - 0.05, z);
+      sh.position.set(x, getGroundHeight(x, z) - 0.06, z);
       sh.rotation.y = rand() * Math.PI * 2;
-      sh.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+      sh.traverse((o) => {
+        if (o.isMesh) {
+          o.castShadow = true;
+          o.receiveShadow = true;
+          o.material = o.material.clone();
+          o.material.color.multiplyScalar(0.74);
+        }
+      });
       group.add(sh);
       placedShrubs++;
     }
   }
 
+  const boulderPositions = [];
   if (models.boulder) {
     let placedBoulders = 0;
-    for (let attempt = 0; attempt < 260 && placedBoulders < 26; attempt++) {
+    for (let attempt = 0; attempt < 280 && placedBoulders < 28; attempt++) {
       const x = (rand() * 2 - 1) * (HALF_WORLD - 12);
       const z = (rand() * 2 - 1) * (HALF_WORLD - 12);
       if (getRoadFactor(x, z) > 0.12) continue;
@@ -454,60 +550,120 @@ export function buildTerrainAndEnvironment(scene, texLoader, models) {
       bld.rotation.set(rand() * 0.3, rand() * Math.PI * 2, rand() * 0.3);
       bld.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
       group.add(bld);
+      boulderPositions.push({ x, z });
       placedBoulders++;
     }
   }
 
+  // Soft, low-profile ground-hugging foliage concentrated ONLY along riverbanks,
+  // woodland edges, boulders, and building edges (ZERO sparse dark X-crosses on open lawns!)
   const grassTex = prepTex(texLoader, './assets/textures/vfx_grass_card.png', true, 1);
   grassTex.wrapS = grassTex.wrapT = THREE.ClampToEdgeWrapping;
-  const p1 = new THREE.PlaneGeometry(1.45, 0.82);
-  p1.translate(0, 0.34, 0);
-  const p2 = p1.clone();
-  p2.rotateY(Math.PI * 0.5);
-  const gPos = new Float32Array(p1.attributes.position.array.length * 2);
-  gPos.set(p1.attributes.position.array, 0);
-  gPos.set(p2.attributes.position.array, p1.attributes.position.array.length);
-  const gUv = new Float32Array(p1.attributes.uv.array.length * 2);
-  gUv.set(p1.attributes.uv.array, 0);
-  gUv.set(p2.attributes.uv.array, p1.attributes.uv.array.length);
-  const gIdx = [0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7];
+
+  const planes = [];
+  for (let k = 0; k < 3; k++) {
+    const p = new THREE.PlaneGeometry(0.86, 0.40);
+    p.translate(0, 0.20, 0);
+    p.rotateX(0.18);
+    p.rotateY((k * Math.PI) / 3);
+    planes.push(p);
+  }
+  const vCount = planes[0].attributes.position.count;
+  const gPos = new Float32Array(vCount * 3 * 3);
+  const gNor = new Float32Array(vCount * 3 * 3);
+  const gUv  = new Float32Array(vCount * 2 * 3);
+  const gIdx = [];
+  for (let k = 0; k < 3; k++) {
+    gPos.set(planes[k].attributes.position.array, k * vCount * 3);
+    gUv.set(planes[k].attributes.uv.array, k * vCount * 2);
+    // Point ALL normals upward (0,1,0) so grass blends seamlessly with terrain lighting (zero dark X shadows!)
+    for (let v = 0; v < vCount; v++) {
+      gNor[(k * vCount + v) * 3 + 0] = 0;
+      gNor[(k * vCount + v) * 3 + 1] = 1;
+      gNor[(k * vCount + v) * 3 + 2] = 0;
+    }
+    const base = k * vCount;
+    gIdx.push(base + 0, base + 1, base + 2, base + 2, base + 1, base + 3);
+  }
   const tuftGeo = new THREE.BufferGeometry();
   tuftGeo.setAttribute('position', new THREE.BufferAttribute(gPos, 3));
-  tuftGeo.setAttribute('uv', new THREE.BufferAttribute(gUv, 2));
+  tuftGeo.setAttribute('normal',   new THREE.BufferAttribute(gNor, 3));
+  tuftGeo.setAttribute('uv',       new THREE.BufferAttribute(gUv, 2));
   tuftGeo.setIndex(gIdx);
-  tuftGeo.computeVertexNormals();
 
   const grassMat = new THREE.MeshStandardMaterial({
     map: grassTex,
-    alphaTest: 0.36,
+    color: 0xcbd4a8,
+    alphaTest: 0.40,
     side: THREE.DoubleSide,
-    roughness: 0.92,
+    roughness: 0.94,
     metalness: 0.0,
   });
 
-  const GRASS_COUNT = 3200;
+  const GRASS_COUNT = 950;
   const grassInst = new THREE.InstancedMesh(tuftGeo, grassMat, GRASS_COUNT);
   grassInst.receiveShadow = true;
   const dummy = new THREE.Object3D();
   const color = new THREE.Color();
   let gi = 0;
-  for (let attempt = 0; attempt < 9500 && gi < GRASS_COUNT; attempt++) {
-    const x = (rand() * 2 - 1) * (HALF_WORLD - 6);
-    const z = (rand() * 2 - 1) * (HALF_WORLD - 6);
-    if (getRoadFactor(x, z) > 0.14) continue;
+
+  const tryPlaceGrass = (x, z, scaleBoost = 1.0) => {
+    if (gi >= GRASS_COUNT) return false;
+    if (Math.abs(x) > HALF_WORLD - 6 || Math.abs(z) > HALF_WORLD - 6) return false;
+    if (getRoadFactor(x, z) > 0.08) return false;
     const y = getGroundHeight(x, z);
-    if (y < WATER_LEVEL + 0.55) continue;
-    const sc = 0.65 + rand() * 0.95;
-    dummy.position.set(x, y - 0.04, z);
-    dummy.rotation.set(0, rand() * Math.PI, 0);
-    dummy.scale.set(sc, sc * (0.75 + rand() * 0.55), sc);
+    if (y < WATER_LEVEL + 0.35) return false;
+    const sc = (0.62 + rand() * 0.65) * scaleBoost;
+    dummy.position.set(x, y - 0.03, z);
+    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+    dummy.scale.set(sc, sc * (0.72 + rand() * 0.45), sc);
     dummy.updateMatrix();
     grassInst.setMatrixAt(gi, dummy.matrix);
-    const shade = 0.62 + rand() * 0.34;
-    color.setRGB(shade * (0.94 + rand() * 0.12), shade, shade * 0.86);
+    const s = 0.92 + rand() * 0.22;
+    color.setRGB(s * 0.88, s * 0.96, s * 0.74);
     grassInst.setColorAt(gi, color);
     gi++;
+    return true;
+  };
+
+  // A) Riverbank reeds & bankside grass
+  for (let i = 0; i < 420 && gi < 360; i++) {
+    const z = (rand() * 2 - 1) * (HALF_WORLD - 8);
+    const rx = getRiverX(z);
+    const rw = getRiverHalfWidth(z);
+    const side = rand() < 0.5 ? -1 : 1;
+    const x = rx + side * (rw + 0.8 + rand() * 3.4);
+    tryPlaceGrass(x, z, 1.08);
   }
+  // B) Woodland edge & under-tree undergrowth
+  for (let i = 0; i < 520 && gi < 740; i++) {
+    const tp = treePositions[Math.floor(rand() * treePositions.length)];
+    if (!tp) break;
+    const ang = rand() * Math.PI * 2;
+    const rad = 1.4 + rand() * 3.8;
+    tryPlaceGrass(tp.x + Math.cos(ang) * rad, tp.z + Math.sin(ang) * rad, 0.95);
+  }
+  // C) Around boulders
+  for (const bp of boulderPositions) {
+    for (let k = 0; k < 5 && gi < GRASS_COUNT; k++) {
+      const ang = rand() * Math.PI * 2;
+      const rad = 1.1 + rand() * 2.2;
+      tryPlaceGrass(bp.x + Math.cos(ang) * rad, bp.z + Math.sin(ang) * rad, 0.92);
+    }
+  }
+  // D) Subtle foundation weeds along Kestrel village building perimeters
+  const townAnchors = [
+    [-24,-12],[-22,11],[-44,-14],[-45,12],[-31,-26],[-25,27],
+    [22,-11],[24,12],[44,-12],[45,13],[28,28],[26,-28],[-24,-43],[22,-42],
+  ];
+  for (const [bx, bz] of townAnchors) {
+    for (let k = 0; k < 6 && gi < GRASS_COUNT; k++) {
+      const ang = rand() * Math.PI * 2;
+      const rad = 5.4 + rand() * 1.8;
+      tryPlaceGrass(bx + Math.cos(ang) * rad, bz + Math.sin(ang) * rad, 0.85);
+    }
+  }
+
   grassInst.count = gi;
   grassInst.instanceMatrix.needsUpdate = true;
   if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
