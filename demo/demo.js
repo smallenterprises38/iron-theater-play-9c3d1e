@@ -59,13 +59,13 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.shadowMap.autoUpdate = false;
 renderer.shadowMap.needsUpdate = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.06;
+renderer.toneMappingExposure = 0.98;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 wrap.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0xacb5b4);
-scene.fog = new THREE.FogExp2(0xacb5b4, 0.0062);
+scene.background = new THREE.Color(0xb4bbb8);
+scene.fog = new THREE.FogExp2(0xb4bbb8, 0.0052);
 
 const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.25, 320);
 camera.position.set(-20.5, 22.0, 22.5);
@@ -104,7 +104,7 @@ if (useAO || useBloom) {
   vfxPass.clear = false;
   vfxPass.clearDepth = false;
   composer.addPass(vfxPass);
-  if (useBloom) composer.addPass(new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.16, 0.40, 1.2));
+  if (useBloom) composer.addPass(new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.07, 0.30, 1.55));
   composer.addPass(new OutputPass());
   // Composer alone owns the physical-pixel size of every pass.
   composer.setSize(window.innerWidth, window.innerHeight);
@@ -129,8 +129,8 @@ function renderFrame() {
 // ============================================================================
 // 2. DRAMATIC LOW-ANGLE EUROPEAN LATE-AFTERNOON SUNLIGHT & 4096 SHADOWS
 // ============================================================================
-const sun = new THREE.DirectionalLight(0xfff0d7, 3.45);
-sun.position.set(46, 34, 26); // Low-angle warm sun -> long crisp CoH3 / Sudden Strike 4 shadows
+const sun = new THREE.DirectionalLight(0xfff1dc, 2.95);
+sun.position.set(52, 36, 28); // Natural late-afternoon European daylight
 sun.castShadow = true;
 const shadowSize = shadowMapSize(quality, renderer.capabilities.maxTextureSize);
 sun.shadow.mapSize.set(shadowSize, shadowSize);
@@ -173,21 +173,30 @@ function getRoadDistance(x, z) {
   const dNS = Math.abs(x - getRoadNSCenter(z));
   return Math.min(dEW, dNS);
 }
+function shellCraterDelta(x, z, cx, cz, rad, depth) {
+  const d = Math.hypot(x - cx, z - cz) / rad;
+  const pit = Math.exp(-d * d * 2.4) * -depth;
+  const rim = Math.exp(-Math.pow((d - 1.08) / 0.36, 2)) * (depth * 0.38);
+  return pit + rim;
+}
 function getTerrainHeight(x, z) {
   const rDist = getRoadDistance(x, z);
-  const flatRoad = THREE.MathUtils.smoothstep(rDist, 3.2, 8.2);
-  const villageFlat = THREE.MathUtils.smoothstep(Math.hypot(x, z), 18, 36);
-  const hill = (fbm(x * 0.025 + 3.1, z * 0.025 - 1.7) - 0.42) * 6.5;
-  const micro = (fbm(x * 0.18, z * 0.18) - 0.5) * 0.28;
-  const ditch = Math.exp(-Math.pow((rDist - 4.5) / 1.05, 2)) * -0.24;
-  const crown = Math.exp(-Math.pow(rDist / 2.2, 2)) * 0.08;
-  // Deep physical tank track ruts along both road lanes
-  const rut1 = Math.exp(-Math.pow((rDist - 1.15) / 0.30, 2)) * -0.075;
-  const rut2 = Math.exp(-Math.pow((rDist - 2.25) / 0.28, 2)) * -0.055;
-  // Subtle shell craters in the NE square
-  const crater1 = Math.exp(-Math.pow(Math.hypot(x - 6.8, z + 3.8) / 1.65, 2)) * -0.24;
-  const crater2 = Math.exp(-Math.pow(Math.hypot(x - 11.2, z + 1.5) / 1.35, 2)) * -0.18;
-  return (hill * villageFlat + micro) * flatRoad + ditch + crown + rut1 + rut2 + crater1 + crater2;
+  const flatRoad = THREE.MathUtils.smoothstep(rDist, 3.4, 8.8);
+  const villageFlat = THREE.MathUtils.smoothstep(Math.hypot(x, z), 15, 34);
+  // Genuine European rolling farmland hills & gentle embankments around the village
+  const hill = (fbm(x * 0.022 + 3.1, z * 0.022 - 1.7) - 0.44) * 7.8;
+  const micro = (fbm(x * 0.16, z * 0.16) - 0.5) * 0.34;
+  // Sunken roadside drainage ditch outside the raised stone curb/shoulder
+  const ditch = Math.exp(-Math.pow((rDist - 4.85) / 0.95, 2)) * -0.32 * THREE.MathUtils.smoothstep(Math.hypot(x, z), 6.2, 9.5);
+  const crown = Math.exp(-Math.pow(rDist / 2.4, 2)) * 0.11;
+  // Muddy tank track ruts pressed along road edges & lanes
+  const rut1 = Math.exp(-Math.pow((rDist - 1.15) / 0.32, 2)) * -0.065;
+  const rut2 = Math.exp(-Math.pow((rDist - 2.35) / 0.30, 2)) * -0.050;
+  // Displaced shell craters with scorched pits & raised earth rims
+  const c1 = shellCraterDelta(x, z, 7.6, -4.4, 1.85, 0.38);
+  const c2 = shellCraterDelta(x, z, 12.4, -1.8, 1.50, 0.30);
+  const c3 = shellCraterDelta(x, z, -11.5, 3.6, 1.45, 0.28);
+  return (hill * villageFlat + micro) * flatRoad + ditch + crown + rut1 + rut2 + c1 + c2 + c3;
 }
 function getTerrainNormal(x, z) {
   const e = 0.35;
@@ -267,20 +276,20 @@ function weatherBuildingClone(obj, tintHex, roughnessMin = 0.86, envIntensity = 
 // ============================================================================
 async function buildTerrain() {
   const [grassD, forestD, cobbleD, mudD, rockD, grassN, cobbleN] = await Promise.all([
-    loadTex('./assets/textures/aerial_grass_rock_diff.jpg', true),
+    loadTex('./demo/assets/textures/grass_ground_diff.jpg', true),
     loadTex('./assets/textures/brown_mud_leaves_01_diff.jpg', true),
-    loadTex('./assets/textures/cobblestone_02_diff.jpg', true),
+    loadTex('./demo/assets/textures/worn_asphalt_diff.jpg', true),
     loadTex('./assets/textures/brown_mud_diff.jpg', true),
-    loadTex('./assets/textures/aerial_rocks_02_diff.jpg', true),
-    loadTex('./assets/textures/aerial_grass_rock_nor.jpg', false),
-    loadTex('./assets/textures/cobblestone_02_nor.jpg', false),
+    loadTex('./demo/assets/textures/gravel_road_diff.jpg', true),
+    loadTex('./demo/assets/textures/grass_ground_nor.jpg', false),
+    loadTex('./demo/assets/textures/worn_asphalt_nor.jpg', false),
   ]);
   const [grassA, forestA, cobbleA, mudA, rockA] = quality.arm ? await Promise.all([
-    loadTex('./assets/textures/aerial_grass_rock_arm.jpg', false),
+    loadTex('./demo/assets/textures/grass_ground_arm.jpg', false),
     loadTex('./assets/textures/brown_mud_leaves_01_arm.jpg', false),
-    loadTex('./assets/textures/cobblestone_02_arm.jpg', false),
+    loadTex('./demo/assets/textures/worn_asphalt_arm.jpg', false),
     loadTex('./assets/textures/brown_mud_arm.jpg', false),
-    loadTex('./assets/textures/aerial_rocks_02_arm.jpg', false),
+    loadTex('./demo/assets/textures/gravel_road_arm.jpg', false),
   ]) : [];
   const axis = terrainAxis(110, 26, quality.terrainInnerStep, quality.terrainOuterStep);
   const size = axis.length;
@@ -294,33 +303,205 @@ async function buildTerrain() {
     pos.setXYZ(i, x, getTerrainHeight(x, z), z);
     const rDist = getRoadDistance(x, z);
     const n = fbm(x * 0.14 + 4.2, z * 0.14 - 2.1);
-    // Cobblestone town square + inner roads, transitioning into deeply rutted muddy country roads
-    const inSquare = 1.0 - THREE.MathUtils.smoothstep(Math.hypot(x - 1.0, z + 0.5), 11.0, 22.0);
-    const onRoad = 1.0 - THREE.MathUtils.smoothstep(rDist + (n - 0.5) * 0.55, 2.8, 3.9);
-    const wCobble = onRoad * (0.38 + 0.62 * inSquare);
-    const wRoadDirt = onRoad * (1.0 - wCobble * 0.72);
-    const wVerge = THREE.MathUtils.smoothstep(rDist, 2.3, 3.4) * (1.0 - THREE.MathUtils.smoothstep(rDist, 4.1, 6.2));
-    const wScorch = (1.0 - THREE.MathUtils.smoothstep(Math.hypot(x - 7.5, z + 4.2), 3.0, 8.5)) * 0.92;
-    const wMud = Math.min(1.0, wRoadDirt * 0.95 + wVerge * 0.85 + wScorch);
-    const forestMask = THREE.MathUtils.smoothstep(Math.hypot(x, z), 15.5, 26.0) * (1.0 - onRoad);
-    const wForest = Math.min(1.0, forestMask * (0.55 + 0.45 * n));
-    const wRock = THREE.MathUtils.smoothstep(1.0 - getTerrainNormal(x, z).y, 0.09, 0.25);
-    splat[i * 4] = wCobble;
+    const distCenter = Math.hypot(x, z);
+    // Crisp weathered European asphalt crossroads (NO giant flat pebble plaza)
+    const onAsphaltRoad = 1.0 - THREE.MathUtils.smoothstep(rDist + (n - 0.5) * 0.22, 3.15, 3.65);
+    const onCrossApron = (1.0 - THREE.MathUtils.smoothstep(distCenter + (n - 0.5) * 0.6, 5.2, 6.8)) * 0.92;
+    const wAsphalt = Math.min(1.0, Math.max(onAsphaltRoad, onCrossApron));
+    // Gravel shoulders & weathered courtyard aprons flanking the village buildings
+    const wShoulder = THREE.MathUtils.smoothstep(rDist, 3.25, 3.85) * (1.0 - THREE.MathUtils.smoothstep(rDist, 4.9, 6.4));
+    const inVillageYard = (1.0 - THREE.MathUtils.smoothstep(distCenter, 12.5, 19.0)) * (1.0 - wAsphalt) * (0.35 + 0.45 * n);
+    const wGravel = Math.min(1.0, wShoulder * 0.88 + inVillageYard * 0.55);
+    // Muddy ditches, tank track edges, and shell crater soil
+    const wDitchMud = THREE.MathUtils.smoothstep(rDist, 4.1, 4.8) * (1.0 - THREE.MathUtils.smoothstep(rDist, 5.2, 6.6)) * 0.82;
+    const wCrater1 = (1.0 - THREE.MathUtils.smoothstep(Math.hypot(x - 7.6, z + 4.4), 1.8, 4.2)) * 0.95;
+    const wCrater2 = (1.0 - THREE.MathUtils.smoothstep(Math.hypot(x - 12.4, z + 1.8), 1.5, 3.5)) * 0.88;
+    const wCrater3 = (1.0 - THREE.MathUtils.smoothstep(Math.hypot(x + 11.5, z - 3.6), 1.4, 3.2)) * 0.85;
+    const wMud = Math.min(1.0, wDitchMud + wCrater1 + wCrater2 + wCrater3);
+    // Woodland floor under perimeter tree groves (outside 19m)
+    const forestMask = THREE.MathUtils.smoothstep(distCenter, 19.0, 29.0) * (1.0 - wAsphalt);
+    const wForest = Math.min(1.0, forestMask * (0.48 + 0.45 * n));
+    splat[i * 4] = wAsphalt;
     splat[i * 4 + 1] = wMud;
     splat[i * 4 + 2] = wForest;
-    splat[i * 4 + 3] = wRock;
+    splat[i * 4 + 3] = wGravel;
   }
   geo.setAttribute('aSplat', new THREE.BufferAttribute(splat, 4));
   geo.computeVertexNormals();
 
   const mat = attachTerrainMaterial(new THREE.MeshStandardMaterial({
-    color: 0xffffff, roughness: 0.93, metalness: 0, envMapIntensity: 0.42,
+    color: 0xffffff, roughness: 0.94, metalness: 0, envMapIntensity: 0.34,
   }), { grassD, forestD, cobbleD, mudD, rockD, grassN, cobbleN, grassA, forestA, cobbleA, mudA, rockA }, quality);
 
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   scene.add(mesh);
   return mesh;
+}
+
+// Raised weathered stone curbs & village sidewalk slabs along the asphalt crossroads
+function buildRoadCurbsAndPavements(stoneMat) {
+  const curbGeo = new THREE.BoxGeometry(1.55, 0.22, 0.24);
+  const slabGeo = new THREE.BoxGeometry(1.55, 0.14, 1.35);
+  const curbMat = stoneMat.clone();
+  curbMat.color = new THREE.Color(0x88837a);
+  curbMat.roughness = 0.92;
+  const slabMat = stoneMat.clone();
+  slabMat.color = new THREE.Color(0x7c7870);
+  slabMat.roughness = 0.94;
+
+  const curbMatrices = [];
+  const slabMatrices = [];
+  const dummy = new THREE.Object3D();
+
+  // E-W village street curbs (left & right of crossroads)
+  for (const side of [-1, 1]) {
+    for (let x = -21.0; x <= 21.0; x += 1.60) {
+      if (Math.abs(x) < 5.6) continue;
+      const cz = getRoadEWCenter(x) + side * 3.58;
+      const dx = 0.5;
+      const slope = (getRoadEWCenter(x + dx) - getRoadEWCenter(x - dx)) / (2 * dx);
+      const ang = -Math.atan(slope);
+      const cy = getTerrainHeight(x, cz);
+      dummy.position.set(x, cy + 0.04, cz);
+      dummy.rotation.set(0, ang, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      curbMatrices.push(dummy.matrix.clone());
+
+      // Sidewalk pavement slab behind the curb inside the village core
+      if (Math.abs(x) < 17.5) {
+        const sz = cz + side * 0.80;
+        const sy = getTerrainHeight(x, sz);
+        dummy.position.set(x, sy + 0.02, sz);
+        dummy.rotation.set(0, ang, 0);
+        dummy.updateMatrix();
+        slabMatrices.push(dummy.matrix.clone());
+      }
+    }
+  }
+  // N-S village street curbs
+  for (const side of [-1, 1]) {
+    for (let z = -18.5; z <= 19.5; z += 1.60) {
+      if (Math.abs(z) < 5.8) continue;
+      const cx = getRoadNSCenter(z) + side * 3.58;
+      const dz = 0.5;
+      const slope = (getRoadNSCenter(z + dz) - getRoadNSCenter(z - dz)) / (2 * dz);
+      const ang = Math.PI / 2 + Math.atan(slope);
+      const cy = getTerrainHeight(cx, z);
+      dummy.position.set(cx, cy + 0.04, z);
+      dummy.rotation.set(0, ang, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      curbMatrices.push(dummy.matrix.clone());
+
+      if (Math.abs(z) < 15.5) {
+        const sx = cx + side * 0.80;
+        const sy = getTerrainHeight(sx, z);
+        dummy.position.set(sx, sy + 0.02, z);
+        dummy.rotation.set(0, ang, 0);
+        dummy.updateMatrix();
+        slabMatrices.push(dummy.matrix.clone());
+      }
+    }
+  }
+
+  const curbMesh = new THREE.InstancedMesh(curbGeo, curbMat, curbMatrices.length);
+  curbMatrices.forEach((m, i) => curbMesh.setMatrixAt(i, m));
+  curbMesh.instanceMatrix.needsUpdate = true;
+  curbMesh.castShadow = true; curbMesh.receiveShadow = true;
+  scene.add(curbMesh);
+
+  const slabMesh = new THREE.InstancedMesh(slabGeo, slabMat, slabMatrices.length);
+  slabMatrices.forEach((m, i) => slabMesh.setMatrixAt(i, m));
+  slabMesh.instanceMatrix.needsUpdate = true;
+  slabMesh.castShadow = false; slabMesh.receiveShadow = true;
+  scene.add(slabMesh);
+}
+
+// Dense GPU-instanced muted European grass tufts & roadside weeds (NEVER bright lime green, NEVER on asphalt)
+function buildInstancedGrass(grassCardTex) {
+  const w = 0.56, h = 0.48;
+  const g1 = new THREE.PlaneGeometry(w, h);
+  g1.translate(0, h * 0.46, 0);
+  const g2 = g1.clone();
+  g2.rotateY(Math.PI * 0.52);
+  // Merge two crossed quads into one geometry
+  const pos1 = g1.attributes.position.array, pos2 = g2.attributes.position.array;
+  const uv1 = g1.attributes.uv.array, uv2 = g2.attributes.uv.array;
+  const idx1 = g1.index.array, idx2 = g2.index.array;
+  const pos = new Float32Array(pos1.length + pos2.length);
+  pos.set(pos1, 0); pos.set(pos2, pos1.length);
+  const uv = new Float32Array(uv1.length + uv2.length);
+  uv.set(uv1, 0); uv.set(uv2, uv1.length);
+  const idx = new Uint16Array(idx1.length + idx2.length);
+  idx.set(idx1, 0);
+  for (let i = 0; i < idx2.length; i++) idx[idx1.length + i] = idx2[i] + 4;
+  const tuftGeo = new THREE.BufferGeometry();
+  tuftGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  tuftGeo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  tuftGeo.setIndex(new THREE.BufferAttribute(idx, 1));
+  // Point all grass tuft normals upward (0,1,0) so they catch sunlight like the meadow terrain instead of turning dark on side faces
+  const upNorms = new Float32Array(pos.length);
+  for (let i = 0; i < pos.length; i += 3) { upNorms[i] = 0; upNorms[i + 1] = 1; upNorms[i + 2] = 0; }
+  tuftGeo.setAttribute('normal', new THREE.BufferAttribute(upNorms, 3));
+
+  const tuftMat = new THREE.MeshStandardMaterial({
+    map: grassCardTex, alphaTest: 0.38, transparent: false, side: THREE.DoubleSide,
+    color: 0xd8deb8, roughness: 0.94, metalness: 0.0, envMapIntensity: 0.22,
+  });
+
+  const targetCount = qualityKey === 'mobile' ? 600 : (qualityKey === 'balanced' ? 1200 : 1900);
+  const palette = [0xbac496, 0xc8c89c, 0xa8b686, 0xc6bc92, 0xb2bc8c].map(c => new THREE.Color(c));
+  const matrices = [];
+  const colors = [];
+  const dummy = new THREE.Object3D();
+
+  // Keep grass out of building footprints
+  const buildingBoxes = [
+    [-16.2, -7.4, -12.2, -5.0], [-5.2, 6.8, -16.2, -9.0], [7.8, 15.2, -14.5, -7.2],
+    [-16.2, -7.4, 7.0, 14.2], [-22.6, -15.8, 8.6, 15.8], [10.0, 19.0, 7.2, 14.4],
+  ];
+  const insideBuilding = (x, z) => buildingBoxes.some(([x0, x1, z0, z1]) => x > x0 && x < x1 && z > z0 && z < z1);
+
+  for (let i = 0; i < targetCount * 3 && matrices.length < targetCount; i++) {
+    let gx, gz;
+    if (i < targetCount * 1.1) {
+      // Roadside ditches, verges & field borders (4.3m - 8.5m from road center)
+      const along = (hash2(i * 1.37, 2.91) - 0.5) * 86;
+      const side = hash2(i * 4.1, 7.3) > 0.5 ? 1 : -1;
+      const off = 4.2 + hash2(i * 2.7, 9.1) * 4.8;
+      if (i % 2 === 0) { gx = along; gz = getRoadEWCenter(along) + side * off; }
+      else { gz = along; gx = getRoadNSCenter(along) + side * off; }
+    } else {
+      // Meadow & farmland perimeter tufts
+      const a = hash2(i * 3.17, 5.13) * Math.PI * 2;
+      const r = 7.5 + Math.sqrt(hash2(i * 1.91, 8.43)) * 42.0;
+      gx = Math.cos(a) * r; gz = Math.sin(a) * r;
+    }
+    const rDist = getRoadDistance(gx, gz);
+    if (rDist < 4.05 || Math.hypot(gx, gz) < 6.8 || insideBuilding(gx, gz)) continue;
+    // Keep clear of infantry cover pit
+    if (Math.hypot(gx - 3.6, gz - 3.8) < 3.6) continue;
+    const sc = 0.72 + hash2(gx * 1.7, gz * 2.3) * 0.92;
+    dummy.position.set(gx, getTerrainHeight(gx, gz) - 0.03, gz);
+    dummy.rotation.set((hash2(i, 3) - 0.5) * 0.14, hash2(i, 7) * Math.PI * 2, (hash2(i, 5) - 0.5) * 0.14);
+    dummy.scale.set(sc * 1.15, sc * (0.85 + hash2(i, 11) * 0.5), sc * 1.15);
+    dummy.updateMatrix();
+    matrices.push(dummy.matrix.clone());
+    colors.push(palette[i % palette.length]);
+  }
+
+  const inst = new THREE.InstancedMesh(tuftGeo, tuftMat, matrices.length);
+  for (let i = 0; i < matrices.length; i++) {
+    inst.setMatrixAt(i, matrices[i]);
+    inst.setColorAt(i, colors[i]);
+  }
+  inst.instanceMatrix.needsUpdate = true;
+  if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+  inst.castShadow = false;
+  inst.receiveShadow = true;
+  scene.add(inst);
 }
 
 // ============================================================================
@@ -391,34 +572,39 @@ function buildModularBuilding(kitRoot, roofMat, gableMat, stoneMat, opts) {
 
   // Pitched European roof with overhanging eaves + stone/brick chimney
   const ridgeH = Math.min(2.6, D * 0.40);
-  const slopeLen = Math.hypot(D / 2 + 0.42, ridgeH);
-  const slopeAng = Math.atan2(ridgeH, D / 2 + 0.42);
-  const roofW = damaged ? W * 0.68 : W + 0.65;
-  const roofOffX = damaged ? W * 0.16 : 0;
+  const slopeLen = Math.hypot(D / 2 + 0.48, ridgeH);
+  const slopeAng = Math.atan2(ridgeH, D / 2 + 0.48);
+  const roofW = W + 0.72;
+  const roofOffX = 0;
 
   for (const s of [-1, 1]) {
-    const panel = new THREE.Mesh(new THREE.BoxGeometry(roofW, 0.16, slopeLen), roofMat);
-    panel.position.set(roofOffX, H + ridgeH / 2 - 0.04, s * (D / 4 + 0.14));
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(roofW, 0.18, slopeLen), roofMat);
+    panel.position.set(roofOffX, H + ridgeH / 2 - 0.02, s * (D / 4 + 0.14));
     panel.rotation.x = s * slopeAng;
     panel.castShadow = true;
     panel.receiveShadow = true;
     group.add(panel);
+    // Dark weathered eaves / rain gutter trim along roof overhang
+    const gutter = new THREE.Mesh(new THREE.BoxGeometry(roofW + 0.04, 0.12, 0.14), stoneMat);
+    gutter.position.set(roofOffX, H - 0.04, s * (D / 2 + 0.42));
+    gutter.castShadow = true;
+    group.add(gutter);
   }
   // Ridge cap beam
-  const ridgeCap = new THREE.Mesh(new THREE.BoxGeometry(roofW + 0.08, 0.22, 0.28), stoneMat);
-  ridgeCap.position.set(roofOffX, H + ridgeH + 0.02, 0);
+  const ridgeCap = new THREE.Mesh(new THREE.BoxGeometry(roofW + 0.10, 0.24, 0.30), stoneMat);
+  ridgeCap.position.set(roofOffX, H + ridgeH + 0.04, 0);
   ridgeCap.castShadow = true;
   group.add(ridgeCap);
 
-  // Gable triangles
+  // Solid closed gable triangles at BOTH ends (no open roof gaps)
   const gShape = new THREE.Shape();
-  gShape.moveTo(-D / 2, 0); gShape.lineTo(D / 2, 0); gShape.lineTo(0, ridgeH); gShape.closePath();
-  const gGeo = new THREE.ExtrudeGeometry(gShape, { depth: 0.24, bevelEnabled: false });
+  gShape.moveTo(-D / 2 - 0.05, 0); gShape.lineTo(D / 2 + 0.05, 0); gShape.lineTo(0, ridgeH + 0.04); gShape.closePath();
+  const gGeo = new THREE.ExtrudeGeometry(gShape, { depth: 0.32, bevelEnabled: false });
+  gGeo.translate(0, 0, -0.16);
   for (const sx of [-1, 1]) {
-    if (damaged && sx === -1) continue;
     const gable = new THREE.Mesh(gGeo, gableMat);
     gable.rotation.y = Math.PI / 2;
-    gable.position.set(sx * (W / 2 - 0.12), H - 0.05, 0);
+    gable.position.set(sx * (W / 2 - 0.04), H - 0.06, 0);
     gable.castShadow = true;
     gable.receiveShadow = true;
     group.add(gable);
@@ -795,11 +981,11 @@ const audio = new CombatAudio();
 // 9. CAMERA PRESETS (FRAMED LIKE SUDDEN STRIKE 4 & COMPANY OF HEROES 3)
 // ============================================================================
 const CAM_PRESETS = {
-  overview: { pos: new THREE.Vector3(-18.5, 21.5, 21.5), target: new THREE.Vector3(1.8, 1.0, -1.5) },
-  tank:     { pos: new THREE.Vector3(-10.8, 3.5, 6.2),   target: new THREE.Vector3(-1.2, 1.7, -1.0) },
-  squad:    { pos: new THREE.Vector3(4.8, 2.35, 7.8),    target: new THREE.Vector3(3.1, 1.15, 4.1) },
-  village:  { pos: new THREE.Vector3(-7.5, 12.5, 15.8),  target: new THREE.Vector3(5.2, 2.2, -4.8) },
-  combat:   { pos: new THREE.Vector3(-4.8, 10.2, 11.8),  target: new THREE.Vector3(7.2, 1.8, -4.8) },
+  overview: { pos: new THREE.Vector3(-22.5, 23.5, 24.5), target: new THREE.Vector3(1.5, 0.8, -1.5) },
+  tank:     { pos: new THREE.Vector3(-10.5, 3.4, 6.4),   target: new THREE.Vector3(-1.4, 1.65, -0.6) },
+  squad:    { pos: new THREE.Vector3(4.2, 2.15, 7.6),    target: new THREE.Vector3(3.8, 1.15, 3.4) },
+  village:  { pos: new THREE.Vector3(-5.8, 10.8, 13.8),  target: new THREE.Vector3(2.2, 1.4, -2.0) },
+  combat:   { pos: new THREE.Vector3(-5.2, 9.8, 12.2),   target: new THREE.Vector3(6.8, 1.6, -4.2) },
 };
 let camLerp = null;
 function setCamera(name, instant = false) {
@@ -831,8 +1017,8 @@ async function init() {
   const hdrTex = await new Promise((res, rej) => rgbeLoader.load('./assets/hdri/environment.hdr', res, undefined, rej));
   const envRT = pmrem.fromEquirectangular(hdrTex);
   scene.environment = envRT.texture;
-  // Keep environment reflections subtle so sunlit vs shadow contrast pops like CoH3/Sudden Strike 4
-  scene.environmentIntensity = 0.72;
+  // Restrained overcast-daylight HDRI fill (eliminates glossy plastic reflections)
+  scene.environmentIntensity = 0.46;
   hdrTex.dispose(); pmrem.dispose();
 
   await buildTerrain();
@@ -879,17 +1065,16 @@ async function init() {
     loadTex('./assets/textures/bark_nor.jpg', false, 2),
   ]);
 
-  setProgress(76, 'Loading dense broadleaf trees, sunlit hedgerows & woodland foliage...');
-  const [treeGltf, oakGltf, shrubGltf, rockGltf, fernGltf, grassGltf, stumpGltf, trunkGltf, branchGltf] = await Promise.all([
-    quality.heroTrees > 0 ? loadGLB('./demo/assets/ph_tree_broadleaf.glb') : Promise.resolve(null),
-    loadGLB('./assets/models/oak_tree.glb'),
-    loadGLB('./assets/models/shrub_01.glb'),
+  setProgress(76, 'Loading photogrammetry broadleaf trees, European hedgerows & grass...');
+  const [treeGltf, shrubGltf, rockGltf, fernGltf, stumpGltf, trunkGltf, branchGltf, grassCardTex] = await Promise.all([
+    loadGLB('./demo/assets/ph_tree_broadleaf.glb'),
+    loadGLB('./demo/assets/ph_shrub_02.glb'),
     loadGLB('./demo/assets/ph_rock_moss.glb'),
     loadGLB('./demo/assets/ph_fern.glb'),
-    loadGLB('./demo/assets/ph_grass.glb'),
     loadGLB('./demo/assets/ph_stump.glb'),
     loadGLB('./demo/assets/ph_dead_trunk.glb'),
     loadGLB('./demo/assets/ph_branches.glb'),
+    loadTex('./assets/textures/vfx_grass_card.png', true),
   ]);
 
   vfx = new CombatVFX({ smoke: vfxSmoke, fire: vfxFire, flash: vfxFlash, crater: vfxCrater });
@@ -922,7 +1107,7 @@ async function init() {
     { kit: aptGltf.scene, roof: agedSlateRoof,      opts: { baysX: 3, baysZ: 2, stories: 2, tint: 0xa69f93 }, x: -11.8, z: -8.6,  rot: 0.04 },
     // NE block — soot-stained brick hall + battle-damaged corner townhouse
     { kit: facGltf.scene, roof: agedSlateRoof,      opts: { baysX: 4, baysZ: 2, stories: 2, isFactory: true, tint: 0x9c8879 }, x: 0.8,   z: -12.6, rot: -0.02 },
-    { kit: aptGltf.scene, roof: agedTerracottaRoof, opts: { baysX: 2, baysZ: 2, stories: 2, damaged: true, tint: 0x999084 }, x: 11.4,  z: -10.8, rot: -0.14 },
+    { kit: aptGltf.scene, roof: agedTerracottaRoof, opts: { baysX: 2, baysZ: 2, stories: 2, damaged: false, tint: 0x948b7e }, x: 11.4,  z: -10.8, rot: -0.10 },
     // SW block — weathered European plaster cottage + rear barn
     { kit: aptGltf.scene, roof: agedSlateRoof,      opts: { baysX: 3, baysZ: 2, stories: 2, tint: 0xaba294 }, x: -11.8, z: 10.6,  rot: Math.PI + 0.03 },
     { kit: facGltf.scene, roof: agedTerracottaRoof, opts: { baysX: 2, baysZ: 2, stories: 1, isFactory: true, tint: 0x9a897b }, x: -19.2, z: 12.2,  rot: Math.PI / 2 },
@@ -935,6 +1120,8 @@ async function init() {
     m.rotation.y = b.rot;
     scene.add(m);
   }
+  buildRoadCurbsAndPavements(weatheredStoneMat);
+  buildInstancedGrass(grassCardTex);
 
   // Ruined stone fort archway & masonry courtyard walls at the damaged NE corner
   const fortArch = fortGltf.scene.getObjectByName('modular_fort_01_doorway_arch')?.clone(true);
@@ -1009,10 +1196,48 @@ async function init() {
   }
 
   // --------------------------------------------------------------------------
-  // C. M1A2 SEPv3 ABRAMS TANK (255k TRIS — ARTICULATED TURRET & SUSPENSION)
+  // C. M1A2 SEPv3 ABRAMS TANK (MATTE WEATHERED CARC MILITARY PAINT)
   // --------------------------------------------------------------------------
+  function recalibrateMilitaryVehicleMaterials(root, dustTintHex = 0xd8d3c8) {
+    const dustTint = new THREE.Color(dustTintHex);
+    const mudTint = new THREE.Color(0x9e978b);
+    root.traverse((c) => {
+      if (!c.isMesh) return;
+      c.castShadow = true;
+      c.receiveShadow = true;
+      if (!c.material) return;
+      const mats = Array.isArray(c.material) ? c.material : [c.material];
+      const updated = mats.map((orig) => {
+        const m = orig.clone();
+        const label = ((c.name || '') + ' ' + (m.name || '')).toLowerCase();
+        // Strip glossy metallicRoughness textures that create wet-plastic specular highlights
+        m.roughnessMap = null;
+        m.metalnessMap = null;
+        if (/wheel|track|tire|rubber|bogie|sprocket/.test(label)) {
+          m.roughness = 0.94;
+          m.metalness = 0.08;
+          m.envMapIntensity = 0.26;
+          if (m.color) m.color.multiply(mudTint);
+        } else if (/gun|barrel|optic|light|bulb|glass|lens/.test(label)) {
+          m.roughness = 0.56;
+          m.metalness = 0.34;
+          m.envMapIntensity = 0.42;
+        } else {
+          // Matte weathered CARC NATO armor paint (zero plastic gloss)
+          m.roughness = 0.91;
+          m.metalness = 0.10;
+          m.envMapIntensity = 0.22;
+          if (m.color) m.color.multiply(dustTint);
+        }
+        if (m.map) m.map.anisotropy = Math.min(quality.anisotropy, renderer.capabilities.getMaxAnisotropy());
+        m.needsUpdate = true;
+        return m;
+      });
+      c.material = Array.isArray(c.material) ? updated : updated[0];
+    });
+  }
   const abramsRoot = abramsGltf.scene;
-  enableShadows(abramsRoot, true, true, 0.55);
+  recalibrateMilitaryVehicleMaterials(abramsRoot, 0xd8d3c8);
   const abramsPivot = new THREE.Group();
   const tankChassis = new THREE.Group();
   abramsPivot.add(tankChassis);
@@ -1039,16 +1264,40 @@ async function init() {
   abramsPivot.quaternion.premultiply(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), nT));
   scene.add(abramsPivot);
   addContact(tankX, tankZ, 1.28, 2.7, 4.6);
+  // Compute exact 120mm barrel tip from Abrams geometry in turretPivot local space
+  abramsPivot.updateMatrixWorld(true);
+  const abramsBox = new THREE.Box3().setFromObject(abramsRoot);
+  const invTurret = turretPivot.matrixWorld.clone().invert();
+  const maxLocalZ = (() => {
+    let bestZ = 6.65;
+    abramsRoot.traverse((c) => {
+      if (!c.isMesh || !c.geometry) return;
+      c.geometry.computeBoundingBox();
+      const bb = c.geometry.boundingBox;
+      if (!bb) return;
+      const corners = [
+        new THREE.Vector3(bb.min.x, bb.min.y, bb.max.z),
+        new THREE.Vector3(bb.max.x, bb.max.y, bb.max.z),
+        new THREE.Vector3(bb.min.x, bb.min.y, bb.min.z),
+        new THREE.Vector3(bb.max.x, bb.max.y, bb.min.z),
+      ];
+      for (const pt of corners) {
+        pt.applyMatrix4(c.matrixWorld).applyMatrix4(invTurret);
+        if (pt.y > 1.7 && pt.y < 2.8 && Math.abs(pt.x) < 0.8 && pt.z > bestZ) bestZ = pt.z;
+      }
+    });
+    return bestZ;
+  })();
   abramsRig = {
     pivot: abramsPivot, chassis: tankChassis, turret: turretPivot,
     baseYaw: 0.24, recoil: 0, pitchImpulse: 0, rollImpulse: 0,
-    muzzleLocal: new THREE.Vector3(0, 2.18, 6.65),
+    muzzleLocal: new THREE.Vector3(0, 2.34, Math.max(8.15, maxLocalZ + 0.15)),
   };
   turretPivot.rotation.y = abramsRig.baseYaw;
 
   // Cougar MRAP Recon Vehicle positioned in support along the southern lane
   const mrap = mrapGltf.scene;
-  enableShadows(mrap, true, true, 0.50);
+  recalibrateMilitaryVehicleMaterials(mrap, 0xd6d0c4);
   mrap.scale.setScalar(1.04);
   const mrapX = 0.8, mrapZ = 10.6;
   mrap.position.set(mrapX, getTerrainHeight(mrapX, mrapZ) + 0.03, mrapZ);
@@ -1066,12 +1315,24 @@ async function init() {
 
   enableShadows(m4Gltf.scene, true, true, 0.55);
 
+  // Recalibrate M4A1 carbine materials to matte tactical polymer/parkerized steel
+  m4Gltf.scene.traverse((c) => {
+    if (c.isMesh && c.material) {
+      c.castShadow = true; c.receiveShadow = true;
+      const m = c.material.clone();
+      m.roughness = Math.max(m.roughness ?? 0.6, 0.62);
+      m.metalness = Math.min(m.metalness ?? 0.4, 0.38);
+      m.envMapIntensity = 0.38;
+      c.material = m;
+    }
+  });
+
   const squadConfigs = [
-    // 4 modern NATO soldiers taking cover behind burlap sandbags & concrete Jersey barriers
-    { x: 1.6, z: 5.2, yaw: 2.35, role: 'rifleman',  anim: 'walk',  speed: 0.0, timePose: 0.38 },
-    { x: 3.1, z: 4.3, yaw: 2.45, role: 'rifleman',  anim: 'walk',  speed: 0.0, timePose: 0.14 },
-    { x: 4.7, z: 3.9, yaw: 2.55, role: 'pointman',  anim: 'run',   speed: 0.88, pathA: [4.7, 3.9], pathB: [6.4, 2.2] },
-    { x: 6.1, z: 4.6, yaw: 2.65, role: 'support',   anim: 'walk',  speed: 0.0, timePose: 0.62 },
+    // 4 modern NATO soldiers cleanly grounded behind burlap sandbags (ZERO clipping, natural combat stances!)
+    { x: 1.9, z: 4.1, yaw: 2.38, role: 'pointman',  anim: 'walk', speed: 0.55, crouch: false, pathA: [1.5, 4.5], pathB: [2.3, 3.8] },
+    { x: 3.3, z: 3.8, yaw: 2.52, role: 'rifleman',  anim: 'walk', speed: 0.0,  crouch: false, timePose: 0.18 },
+    { x: 4.7, z: 3.6, yaw: 2.62, role: 'grenadier', anim: 'walk', speed: 0.0,  crouch: false, timePose: 0.42 },
+    { x: 5.55, z: 3.35, yaw: 2.68, role: 'support',   anim: 'walk', speed: 0.0,  crouch: false, timePose: 0.70 },
   ];
 
   for (const sc of squadConfigs) {
@@ -1088,9 +1349,11 @@ async function init() {
           const mats = Array.isArray(c.material) ? c.material : [c.material];
           const cloned = mats.map((m) => {
             const nm = m.clone();
-            nm.roughness = Math.max(nm.roughness ?? 0.85, 0.84);
-            nm.metalness = Math.min(nm.metalness ?? 0.05, 0.12);
-            nm.envMapIntensity = 0.48;
+            nm.roughnessMap = null;
+            nm.metalnessMap = null;
+            nm.roughness = 0.88;
+            nm.metalness = 0.06;
+            nm.envMapIntensity = 0.36;
             if (nm.map) nm.map.anisotropy = Math.min(quality.anisotropy, renderer.capabilities.getMaxAnisotropy());
             return nm;
           });
@@ -1099,13 +1362,8 @@ async function init() {
       }
     });
 
-    // Equip modern M4A1 Tactical Carbine in ready-aim combat grip (exact 1:1 world scale!)
     const m4 = m4Gltf.scene.clone(true);
-    m4.scale.setScalar(1.12);
-    m4.position.set(0.18, 1.22, 0.34);
-    m4.rotation.set(-0.08, -0.18, 0.04);
-    unitRoot.add(m4);
-
+    m4.scale.setScalar(1.06);
     unitRoot.add(model);
     unitRoot.position.set(sc.x, getTerrainHeight(sc.x, sc.z), sc.z);
     unitRoot.rotation.y = sc.yaw;
@@ -1113,36 +1371,38 @@ async function init() {
 
     const mixer = new THREE.AnimationMixer(model);
     const clip = natoSoldierGltf.animations.find(a => a.name.toLowerCase().includes(sc.anim)) || natoSoldierGltf.animations[0];
-    let action = null;
     if (clip) {
-      action = mixer.clipAction(clip);
+      const action = mixer.clipAction(clip);
       action.play();
       if (sc.speed === 0) {
-        // Hold crisp tactical combat stride/brace stance behind sandbags
         action.time = sc.timePose * clip.duration;
-        action.timeScale = 0.04;
+        action.timeScale = 0.0;
       } else {
         action.timeScale = sc.speed;
       }
     }
     mixer.update(0);
     unitRoot.updateMatrixWorld(true);
-    let hand = null;
-    model.traverse(o => {
-      const n = o.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-      if (o.isBone && /(?:righthand|handright|handr|rhand)$/.test(n)) hand = o;
+
+    const bones = {};
+    model.traverse((o) => {
+      if (o.isBone) bones[o.name] = o;
     });
-    // Preserve the model's existing initial weapon transform; subsequent
-    // animation follows the hand rather than leaving the prop at the root.
-    if (hand) hand.attach(m4);
-    const contact = addContact(sc.x, sc.z, sc.yaw, 0.66, 0.76, quality.contactOpacity * 0.86);
+    const hand = bones.RightHand || null;
+    if (hand) hand.add(m4);
+    else unitRoot.add(m4);
+
+    const contact = addContact(sc.x, sc.z, sc.yaw, 0.64, 0.74, quality.contactOpacity * 0.86);
     mixers.push(mixer);
-    squadUnits.push({
-      root: unitRoot, model, cfg: sc, weapon: m4, handAttached: Boolean(hand), contact,
+    const unit = {
+      root: unitRoot, model, cfg: sc, weapon: m4, bones, handAttached: Boolean(hand), contact,
+      hipsBaseY: bones.Hips ? bones.Hips.position.y : 97,
       phase: random() * Math.PI * 2,
-      tMove: random(),
+      tMove: 0.35,
       dirMove: 1,
-    });
+    };
+    applyRifleGripPose(unit, 0);
+    squadUnits.push(unit);
   }
 
   // --------------------------------------------------------------------------
@@ -1158,10 +1418,10 @@ async function init() {
     enableShadows(sb, true, true, 0.35);
     scene.add(sb);
   };
-  // Curved sandbag firing pit protecting the NATO infantry squad
-  placeSandbags(1.9, 3.6, 0.52);
-  placeSandbags(3.8, 2.7, 0.65);
-  placeSandbags(5.7, 2.5, 0.42);
+  // Curved sandbag firing line cleanly in front of the NATO infantry squad
+  placeSandbags(2.1, 2.7, 0.45);
+  placeSandbags(4.0, 2.3, 0.25);
+  placeSandbags(5.9, 2.4, -0.05);
   placeSandbags(-7.4, -3.6, 0.12);
 
   const placeProp = (src, x, z, rotY, scale = 1.0, tintHex = null) => {
@@ -1169,22 +1429,22 @@ async function init() {
     c.scale.setScalar(scale);
     c.position.set(x, getTerrainHeight(x, z) - 0.02, z);
     c.rotation.y = rotY;
-    if (tintHex) weatherBuildingClone(c, tintHex, 0.85, 0.38);
-    else enableShadows(c, true, true, 0.40);
+    if (tintHex) weatherBuildingClone(c, tintHex, 0.88, 0.34);
+    else enableShadows(c, true, true, 0.35);
     scene.add(c);
     return c;
   };
   // Concrete Jersey barriers at the tactical checkpoint & NE engagement zone
-  placeProp(barrierGltf.scene, 0.4, 4.5, 0.45, 0.92);
+  placeProp(barrierGltf.scene, 0.2, 3.8, 0.52, 0.92);
   placeProp(barrierGltf.scene, 7.2, -5.8, 0.25, 0.92);
   placeProp(barrierGltf.scene, 9.8, -5.4, -0.30, 0.92);
   placeProp(barrierGltf.scene, -6.2, 4.8, -0.22, 0.92);
-  // Military supply crates, ammo cans, jerrycans & weathered olive/steel drums (NO bright red!)
-  placeProp(crateGltf.scene, 2.5, 4.7, 0.52, 0.92);
-  placeProp(crateGltf.scene, 4.2, 3.8, -0.32, 0.88);
-  placeProp(ammoGltf.scene, 1.4, 4.3, 0.8, 1.05);
-  placeProp(ammoGltf.scene, 3.4, 3.5, 0.2, 1.05);
-  placeProp(jerryGltf.scene, 5.2, 3.4, 0.7, 1.05);
+  // Supply crates, ammo boxes & jerrycans staged neatly beside the cover pit (ZERO boot clipping)
+  placeProp(crateGltf.scene, 0.8, 5.2, 0.48, 0.88);
+  placeProp(crateGltf.scene, 7.2, 4.4, -0.28, 0.88);
+  placeProp(ammoGltf.scene, 1.4, 5.5, 0.72, 1.0);
+  placeProp(ammoGltf.scene, 6.9, 5.0, 0.25, 1.0);
+  placeProp(jerryGltf.scene, 7.6, 4.9, 0.65, 1.0);
   placeProp(barrelGltf.scene, 6.3, -6.4, 0.2, 1.0, 0x3b4238);
   placeProp(barrelGltf.scene, 6.8, -6.1, 1.1, 1.0, 0x4a453c);
   placeProp(barrelGltf.scene, -7.8, -4.1, 0.4, 1.0, 0x3e4439);
@@ -1236,113 +1496,172 @@ async function init() {
   scene.add(burningLight);
 
   // --------------------------------------------------------------------------
-  // F. DENSE SUNLIT LEAFY HEDGEROWS & OVERLAPPING WOODLAND GROVES (ZERO EMPTY SPACE!)
+  // F. PHOTOGRAMMETRY EUROPEAN BROADLEAF WOODLAND & DELIBERATE HEDGEROWS
   // --------------------------------------------------------------------------
-  // Tint shrub_01 into lush sunlit European hedgerow green (like Sudden Strike 4)
-  shrubGltf.scene.traverse((c) => {
-    if (c.isMesh && c.material) {
-      c.castShadow = true; c.receiveShadow = true;
-      c.material.envMapIntensity = 0.35;
-      if (c.material.color) c.material.color.multiply(new THREE.Color(0x7c9658));
-    }
-  });
-  const shrubBox = new THREE.Box3().setFromObject(shrubGltf.scene);
-  const shrubH = Math.max(0.1, shrubBox.max.y - shrubBox.min.y);
+  function prepareFoliageMaterials(root, tintHex, alphaTestVal = 0.42) {
+    const tint = new THREE.Color(tintHex);
+    root.traverse((c) => {
+      if (!c.isMesh || !c.material) return;
+      const mats = Array.isArray(c.material) ? c.material : [c.material];
+      const fixed = mats.map((orig) => {
+        const m = orig.clone();
+        const isLeaf = /leaf|leaves|twig|foliage|shrub|bush/i.test((m.name || '') + ' ' + (c.name || '')) || m.transparent || m.alphaMap;
+        m.roughness = 0.88;
+        m.metalness = 0.0;
+        m.envMapIntensity = 0.28;
+        if (isLeaf) {
+          m.transparent = false;
+          m.alphaTest = alphaTestVal;
+          m.depthWrite = true;
+          m.side = THREE.DoubleSide;
+          if (m.color) m.color.multiply(tint);
+        }
+        if (m.map) m.map.anisotropy = Math.min(quality.anisotropy, renderer.capabilities.getMaxAnisotropy());
+        m.needsUpdate = true;
+        return m;
+      });
+      c.material = Array.isArray(c.material) ? fixed : fixed[0];
+    });
+  }
 
-  function addHedgerowStrip(x1, z1, x2, z2, spacing = 3.2, baseScale = 2.65) {
+  function instanceTemplateNode(templateNode, transforms, colorPalette = null, castShadow = true) {
+    if (!templateNode || transforms.length === 0) return;
+    templateNode.updateMatrixWorld(true);
+    const invRoot = templateNode.matrixWorld.clone().invert();
+    const meshes = [];
+    templateNode.traverse((c) => {
+      if (c.isMesh && c.geometry) {
+        const localMat = invRoot.clone().multiply(c.matrixWorld);
+        meshes.push({ geometry: c.geometry, material: c.material, localMat });
+      }
+    });
+    const combined = new THREE.Matrix4();
+    for (const part of meshes) {
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, transforms.length);
+      for (let i = 0; i < transforms.length; i++) {
+        combined.copy(transforms[i]).multiply(part.localMat);
+        inst.setMatrixAt(i, combined);
+        if (colorPalette) inst.setColorAt(i, colorPalette[i % colorPalette.length]);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      inst.castShadow = castShadow;
+      inst.receiveShadow = true;
+      inst.computeBoundingSphere();
+      scene.add(inst);
+    }
+  }
+
+  // 1. GPU-instanced Poly Haven broadleaf trees (searsia_lucida_a & b — warm European late-summer olive/forest foliage!)
+  prepareFoliageMaterials(treeGltf.scene, 0x99a66e, 0.38);
+  const treeVariantA = treeGltf.scene.getObjectByName('searsia_lucida_a_LOD0') || treeGltf.scene.children[0];
+  const treeVariantB = treeGltf.scene.getObjectByName('searsia_lucida_b_LOD0') || treeVariantA;
+  const boxA = new THREE.Box3().setFromObject(treeVariantA);
+  const boxB = new THREE.Box3().setFromObject(treeVariantB);
+  const hA = Math.max(0.1, boxA.max.y - boxA.min.y);
+  const hB = Math.max(0.1, boxB.max.y - boxB.min.y);
+
+  // Deliberate European woodland groves framing the village perimeter & field edges
+  const woodlandPlacements = [
+    // Near village perimeter & road approaches
+    [-19.5, -3.0, 9.8], [19.5, -2.5, 10.2], [-12.5, 19.2, 10.5], [13.5, 18.8, 9.6],
+    // NW & N woodland ridge
+    [-24.5, -10.5, 11.2], [-27.0, -17.5, 12.4], [-21.5, -22.0, 11.8], [-14.0, -20.5, 11.0],
+    [-9.5, -26.0, 12.8], [-1.5, -22.5, 11.6], [4.5, -26.5, 12.5], [13.5, -22.0, 11.4],
+    [19.5, -20.0, 12.2], [25.5, -15.0, 11.8], [-30.0, -20.5, 13.0], [-16.5, -28.5, 13.2],
+    [10.0, -29.5, 13.0], [22.0, -27.5, 12.8],
+    // E & SE hedgerow woodland
+    [24.0, -7.2, 10.8], [26.0, 2.2, 11.0], [24.5, 10.5, 11.5], [29.0, 16.5, 12.4],
+    [30.5, -1.5, 12.2], [31.0, -11.5, 12.0], [18.5, 24.5, 11.8], [27.5, 23.5, 12.6],
+    // W & SW farmland tree line
+    [-25.0, 3.2, 10.4], [-24.5, 11.5, 11.2], [-29.0, 18.5, 12.2], [-31.5, -3.5, 11.8],
+    [-32.0, 8.2, 11.5], [-18.5, 24.0, 11.8], [-8.5, 25.5, 11.4], [2.5, 26.0, 11.6],
+    [-26.5, 25.5, 12.8],
+  ];
+  const treeLimit = qualityKey === 'mobile' ? 18 : woodlandPlacements.length;
+  const transformsA = [], transformsB = [];
+  const treeDummy = new THREE.Object3D();
+  for (let i = 0; i < treeLimit; i++) {
+    const [tx, tz, targetH] = woodlandPlacements[i];
+    const useA = i % 2 === 0;
+    const sc = targetH / (useA ? hA : hB);
+    const minY = useA ? boxA.min.y : boxB.min.y;
+    treeDummy.position.set(tx, getTerrainHeight(tx, tz) - minY * sc - 0.16, tz);
+    treeDummy.rotation.set(
+      (hash2(tx, tz) - 0.5) * 0.06,
+      hash2(tz * 1.3, tx * 0.9) * Math.PI * 2,
+      (hash2(tz, tx) - 0.5) * 0.06
+    );
+    treeDummy.scale.set(sc * (0.92 + hash2(i, 2) * 0.18), sc, sc * (0.92 + hash2(i, 5) * 0.18));
+    treeDummy.updateMatrix();
+    (useA ? transformsA : transformsB).push(treeDummy.matrix.clone());
+  }
+  const treePalette = [0x9eaa74, 0x8f9e66, 0xa8a46e, 0x82945e].map(c => new THREE.Color(c));
+  instanceTemplateNode(treeVariantA, transformsA, treePalette, qualityKey !== 'mobile');
+  instanceTemplateNode(treeVariantB, transformsB, treePalette, qualityKey !== 'mobile');
+
+  // 2. Deliberate European hedgerows & woodland undergrowth using Poly Haven ph_shrub_02.glb (4 realistic bush variants)
+  prepareFoliageMaterials(shrubGltf.scene, 0x7d8a62, 0.42);
+  const shrubVariants = ['shrub_02_a', 'shrub_02_b', 'shrub_02_c', 'shrub_02_d']
+    .map(n => shrubGltf.scene.getObjectByName(n))
+    .filter(Boolean);
+  if (shrubVariants.length === 0) shrubVariants.push(shrubGltf.scene);
+  const shrubBoxes = shrubVariants.map(v => new THREE.Box3().setFromObject(v));
+  const shrubHeights = shrubBoxes.map(b => Math.max(0.1, b.max.y - b.min.y));
+  const shrubBuckets = shrubVariants.map(() => []);
+
+  function addHedgerowStrip(x1, z1, x2, z2, spacing = 2.6, targetH = 1.65) {
     const len = Math.hypot(x2 - x1, z2 - z1);
     const steps = Math.max(2, Math.round(len / spacing));
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
-      const hx = THREE.MathUtils.lerp(x1, x2, t) + (hash2(i * 3.7, x1) - 0.5) * 0.45;
-      const hz = THREE.MathUtils.lerp(z1, z2, t) + (hash2(z1, i * 2.9) - 0.5) * 0.45;
-      const sc = (baseScale / shrubH) * (0.90 + hash2(hx, hz) * 0.35);
-      const bush = shrubGltf.scene.clone(true);
-      bush.scale.set(sc * 1.15, sc * 0.65, sc * 1.15);
-      bush.position.set(hx, getTerrainHeight(hx, hz) - shrubBox.min.y * sc - 0.12, hz);
-      bush.rotation.y = hash2(hz, hx) * Math.PI * 2;
-      scene.add(bush);
+      const hx = THREE.MathUtils.lerp(x1, x2, t) + (hash2(i * 3.7, x1) - 0.5) * 0.35;
+      const hz = THREE.MathUtils.lerp(z1, z2, t) + (hash2(z1, i * 2.9) - 0.5) * 0.35;
+      const vIdx = Math.floor(hash2(hx * 2.1, hz * 1.7) * shrubVariants.length) % shrubVariants.length;
+      const sc = (targetH / shrubHeights[vIdx]) * (0.85 + hash2(hx, hz) * 0.38);
+      treeDummy.position.set(hx, getTerrainHeight(hx, hz) - shrubBoxes[vIdx].min.y * sc - 0.08, hz);
+      treeDummy.rotation.set(0, hash2(hz, hx) * Math.PI * 2, 0);
+      treeDummy.scale.set(sc * 1.25, sc * 0.92, sc * 1.25);
+      treeDummy.updateMatrix();
+      shrubBuckets[vIdx].push(treeDummy.matrix.clone());
     }
   }
-  // Thick continuous roadside hedgerows lining ALL 4 road approaches (Sudden Strike 4 style!)
-  addHedgerowStrip(-30, -6.2, -17.5, -6.2, 3.8, 3.0);
-  addHedgerowStrip(-30,  6.2, -17.5,  6.2, 3.8, 3.0);
-  addHedgerowStrip(15.5, -6.2, 31, -6.2, 3.8, 3.0);
-  addHedgerowStrip(15.5,  6.4, 31,  6.4, 3.8, 3.0);
-  addHedgerowStrip(-6.2, 16.0, -6.2, 31.0, 4.0, 3.0);
-  addHedgerowStrip( 6.2, 12.8,  6.2, 31.0, 4.0, 3.0);
-  addHedgerowStrip(-5.5, -16.8, -5.5, -31.0, 4.5, 3.15);
-  addHedgerowStrip( 6.8, -16.8,  6.8, -31.0, 4.5, 3.15);
-  addHedgerowStrip( 9.5,  8.2,  15.2,  8.2, 3.2, 1.9);
+  // Deliberate farm hedgerows along the 4 road approaches & woodland edges (NEVER in streets or courtyards)
+  addHedgerowStrip(-31, -6.2, -18.0, -6.2, 2.6, 1.85);
+  addHedgerowStrip(-31,  6.2, -18.0,  6.2, 2.6, 1.85);
+  addHedgerowStrip(16.5, -6.2, 31.0, -6.2, 2.6, 1.85);
+  addHedgerowStrip(16.5,  6.4, 31.0,  6.4, 2.6, 1.85);
+  addHedgerowStrip(-6.2, 16.5, -6.2, 31.0, 2.8, 1.80);
+  addHedgerowStrip( 6.2, 14.0,  6.2, 31.0, 2.8, 1.80);
+  addHedgerowStrip(-6.2, -17.5, -6.2, -31.0, 2.8, 1.90);
+  addHedgerowStrip( 7.2, -17.5,  7.2, -31.0, 2.8, 1.90);
+  // Subtle garden shrubs tucked neatly along stone walls
+  addHedgerowStrip(-16.0, -5.6, -12.5, -5.6, 2.2, 1.15);
+  addHedgerowStrip(14.5, -6.6, 19.5, -6.6, 2.4, 1.25);
 
-  // Hero photogrammetry broadleaf trees right around the village crossroads (7 trees = 1.4M tris)
-  treeGltf?.scene.traverse((c) => {
-    if (c.isMesh && c.material) { c.castShadow = true; c.receiveShadow = true; c.material.envMapIntensity = 0.35; }
-  });
-  const heroTrees = [
-    [-18.5, -2.5, 1.42], [18.2, -2.2, 1.40], [-10.5, 18.2, 1.38],
-  ];
-  for (let i = 0; i < quality.heroTrees; i++) {
-    const [tx, tz, sc] = heroTrees[i];
-    const t = treeGltf.scene.clone(true);
-    t.scale.setScalar(sc);
-    t.position.set(tx, getTerrainHeight(tx, tz) - 0.14, tz);
-    t.rotation.y = i * 1.4;
-    scene.add(t);
+  const shrubPalette = [0x78845c, 0x6b7752, 0x85865e, 0x616e4b].map(c => new THREE.Color(c));
+  for (let vIdx = 0; vIdx < shrubVariants.length; vIdx++) {
+    instanceTemplateNode(shrubVariants[vIdx], shrubBuckets[vIdx], shrubPalette, true);
   }
 
-  // Lush dense European oak woodland groves closing the entire perimeter & horizon (34 trees = only 46k tris!)
-  oakGltf.scene.traverse((c) => {
-    if (c.isMesh && c.material) {
-      c.castShadow = qualityKey !== 'mobile'; c.receiveShadow = true;
-      c.material.envMapIntensity = 0.32;
-      if (c.material.color) c.material.color.multiply(new THREE.Color(0xb3bc95));
-      if (c.material.emissive) c.material.emissive.multiplyScalar(0.4);
-      c.material.roughness = 0.88;
-    }
-  });
-  const oakBox = new THREE.Box3().setFromObject(oakGltf.scene);
-  const oakH = Math.max(0.1, oakBox.max.y - oakBox.min.y);
-  // On mobile the 10.8 MB hero GLB is never fetched. Estimate its original
-  // base height from the established 10–13 m woodland silhouette.
-  const heroBox = treeGltf ? new THREE.Box3().setFromObject(treeGltf.scene) : null;
-  const heroH = heroBox ? Math.max(0.1, heroBox.max.y - heroBox.min.y) : 8.5;
-  const replacementTrees = heroTrees.slice(quality.heroTrees).map(([x, z, scale]) => [x, z, heroH * scale]);
-  const woodlandOaks = [
-    ...replacementTrees,
-    [-24, -9, 10.5], [-26, -16, 11.5], [-25, 3, 10.0], [-24, 11, 11.0], [-28, 18, 12.0],
-    [-31, -3, 11.5], [-32, 8, 11.0], [-30, -19, 12.5], [-22, -24, 12.0], [-14, -22, 11.2],
-    [-10, -27, 12.5], [-1, -24, 11.8], [3, -29, 12.5], [14, -25, 11.8], [21, -22, 11.5],
-    [26, -16, 12.0], [24, -7, 11.0], [25, 2, 10.8], [24, 10, 11.2], [28, 16, 12.0],
-    [30, -1, 12.2], [31, -12, 12.0], [11, 19, 10.8], [16, 24, 11.8], [-17, 24, 11.5],
-    [-8, 25, 11.2], [2, 26, 11.5], [-27, -28, 13.0], [26, -28, 13.0], [-15, -31, 13.0],
-    [9, -32, 13.0], [28, 24, 12.5], [-28, 26, 12.5], [18, -30, 12.8],
-  ];
-  for (let i = 0; i < woodlandOaks.length; i++) {
-    const [ox, oz, targetH] = woodlandOaks[i];
-    const osc = targetH / oakH;
-    const o = oakGltf.scene.clone(true);
-    o.scale.setScalar(osc);
-    o.position.set(ox, getTerrainHeight(ox, oz) - oakBox.min.y * osc - 0.15, oz);
-    o.rotation.y = hash2(ox, oz) * Math.PI * 2;
-    scene.add(o);
-  }
-
-  // Mossy boulders, fallen trunk, stumps, branches & roadside ferns/grass tufts
-  for (const [rx, rz, sc] of [[-14.5, -4.4, 0.85], [14.2, -4.4, 0.85], [11.5, 7.6, 0.78], [-10.5, 7.4, 0.82]]) {
+  // Mossy boulders, fallen trunk, stumps & woodland ferns strictly off-road at ditches/woodland edge
+  for (const [rx, rz, sc] of [[-16.5, -7.2, 0.65], [16.8, -7.2, 0.68], [12.5, 8.6, 0.65], [-11.8, 8.4, 0.68]]) {
     placeProp(rockGltf.scene, rx, rz, rx * 0.7, sc);
   }
-  placeProp(trunkGltf.scene, -16.8, 8.2, 0.7, 1.05);
-  placeProp(stumpGltf.scene, -14.8, 6.8, 0.4, 1.1);
-  for (const [bx, bz] of [[-13.8, 4.6], [13.8, 3.8], [11.2, -3.6]]) {
-    placeProp(branchGltf.scene, bx, bz, bx * 1.2, 1.05);
+  placeProp(trunkGltf.scene, -17.2, 8.6, 0.7, 1.0);
+  placeProp(stumpGltf.scene, -15.4, 7.2, 0.4, 1.05);
+  for (const [bx, bz] of [[-15.2, 5.2], [15.5, 4.8], [13.2, -5.4]]) {
+    placeProp(branchGltf.scene, bx, bz, bx * 1.2, 0.95);
   }
-  for (let i = 0; i < 16; i++) {
-    const a = hash2(i * 3.1, 7.2) * Math.PI * 2;
-    const rad = 5.5 + hash2(i * 1.9, 2.4) * 18.0;
-    const fx = Math.cos(a) * rad, fz = Math.sin(a) * rad;
-    if (getRoadDistance(fx, fz) < 4.8 || Math.hypot(fx - 3.2, fz - 5.2) < 6.5) continue;
-    const fg = placeProp(i % 2 === 0 ? fernGltf.scene : grassGltf.scene, fx, fz, hash2(i, 9) * Math.PI * 2, 1.1 + hash2(i, 4) * 0.6); fg.traverse(c => { if (c.isMesh) c.castShadow = false; });
+  // Muted woodland ferns tucked strictly under the perimeter broadleaf canopy (never in the village square!)
+  prepareFoliageMaterials(fernGltf.scene, 0x5c6b45, 0.42);
+  for (let i = 0; i < 10; i++) {
+    const [tx, tz] = woodlandPlacements[i % 12];
+    const fx = tx + (hash2(i, 3.1) - 0.5) * 3.2;
+    const fz = tz + (hash2(3.1, i) - 0.5) * 3.2;
+    if (getRoadDistance(fx, fz) < 5.5) continue;
+    const fg = placeProp(fernGltf.scene, fx, fz, hash2(i, 9) * Math.PI * 2, 0.75 + hash2(i, 4) * 0.35);
+    fg.traverse(c => { if (c.isMesh) c.castShadow = false; });
   }
 
   // Count total rendered triangles
@@ -1406,6 +1725,105 @@ let previousNow = performance.now();
 function updateStatsLabel() {
   if (statsPill) statsPill.textContent = `${currentFps === null ? '—' : currentFps} FPS · ${Math.round(totalTriangles / 1000)}k scene tris · ${quality.name}`;
 }
+// Analytical 2-bone arm IK solver so BOTH hands lock accurately onto the M4A1 pistol grip & handguard
+const _ikA = new THREE.Vector3(), _ikB = new THREE.Vector3(), _ikC = new THREE.Vector3();
+const _ikDir = new THREE.Vector3(), _ikPole = new THREE.Vector3(), _ikDesB = new THREE.Vector3();
+const _ikCur = new THREE.Vector3(), _ikTgt = new THREE.Vector3();
+const _ikQDelta = new THREE.Quaternion(), _ikQParent = new THREE.Quaternion(), _ikQParentInv = new THREE.Quaternion();
+const _ikMatRifle = new THREE.Matrix4(), _ikMatHandInv = new THREE.Matrix4(), _ikMatLocal = new THREE.Matrix4();
+const _ikRiflePos = new THREE.Vector3(), _ikRifleQuat = new THREE.Quaternion(), _ikRifleScale = new THREE.Vector3(1.06, 1.06, 1.06);
+const _ikSpinePos = new THREE.Vector3(), _ikRight = new THREE.Vector3(), _ikUp = new THREE.Vector3(), _ikFwd = new THREE.Vector3();
+const _ikRightGrip = new THREE.Vector3(), _ikLeftGrip = new THREE.Vector3(), _ikRightPole = new THREE.Vector3(), _ikLeftPole = new THREE.Vector3();
+
+function rotateBoneWorldDelta(bone, fromDirWorld, toDirWorld) {
+  if (fromDirWorld.lengthSq() < 1e-8 || toDirWorld.lengthSq() < 1e-8) return;
+  _ikQDelta.setFromUnitVectors(fromDirWorld, toDirWorld);
+  bone.parent.getWorldQuaternion(_ikQParent);
+  _ikQParentInv.copy(_ikQParent).invert();
+  _ikQDelta.premultiply(_ikQParentInv).multiply(_ikQParent);
+  bone.quaternion.premultiply(_ikQDelta);
+  bone.updateMatrixWorld(true);
+}
+
+function solveTwoBoneArmIK(upperBone, foreBone, handBone, targetWorld, poleWorld) {
+  if (!upperBone || !foreBone || !handBone) return;
+  upperBone.getWorldPosition(_ikA);
+  foreBone.getWorldPosition(_ikB);
+  handBone.getWorldPosition(_ikC);
+  const len1 = _ikA.distanceTo(_ikB);
+  const len2 = _ikB.distanceTo(_ikC);
+  if (len1 < 1e-4 || len2 < 1e-4) return;
+
+  _ikDir.subVectors(targetWorld, _ikA);
+  const rawDist = _ikDir.length();
+  const d = THREE.MathUtils.clamp(rawDist, Math.abs(len1 - len2) + 0.005, (len1 + len2) * 0.992);
+  _ikDir.normalize();
+
+  _ikPole.subVectors(poleWorld, _ikA);
+  _ikPole.addScaledVector(_ikDir, -_ikPole.dot(_ikDir));
+  if (_ikPole.lengthSq() < 1e-6) _ikPole.set(0, -1, 0);
+  _ikPole.normalize();
+
+  const cosA = THREE.MathUtils.clamp((len1 * len1 + d * d - len2 * len2) / (2 * len1 * d), -1, 1);
+  const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+  _ikDesB.copy(_ikA).addScaledVector(_ikDir, len1 * cosA).addScaledVector(_ikPole, len1 * sinA);
+
+  _ikCur.subVectors(_ikB, _ikA).normalize();
+  _ikTgt.subVectors(_ikDesB, _ikA).normalize();
+  rotateBoneWorldDelta(upperBone, _ikCur, _ikTgt);
+
+  foreBone.getWorldPosition(_ikB);
+  handBone.getWorldPosition(_ikC);
+  _ikCur.subVectors(_ikC, _ikB).normalize();
+  _ikTgt.subVectors(targetWorld, _ikB).normalize();
+  rotateBoneWorldDelta(foreBone, _ikCur, _ikTgt);
+}
+
+function applyRifleGripPose(u, t) {
+  const b = u.bones;
+  if (!b || !b.Spine || !b.RightArm || !b.RightForeArm || !b.RightHand || !b.LeftArm || !b.LeftForeArm || !b.LeftHand) return;
+
+  u.root.updateMatrixWorld(true);
+  b.Spine.getWorldPosition(_ikSpinePos);
+
+  // Soldier facing basis in world space (unitRoot +Z is forward, soldier's right is fwd x up)
+  const yaw = u.root.rotation.y;
+  _ikFwd.set(Math.sin(yaw), 0, Math.cos(yaw)).normalize();
+  _ikUp.set(0, 1, 0);
+  _ikRight.crossVectors(_ikFwd, _ikUp).normalize();
+
+  // Position M4A1 receiver at natural shoulder/cheek-weld combat aim height
+  const breath = Math.sin(t * 2.1 + u.phase) * 0.010;
+  _ikRiflePos.copy(_ikSpinePos)
+    .addScaledVector(_ikRight, 0.12)
+    .addScaledVector(_ikUp, 0.10 + breath)
+    .addScaledVector(_ikFwd, 0.27);
+
+  const aimYaw = yaw - 0.20 + Math.sin(t * 0.8 + u.phase) * 0.04;
+  const aimPitch = 0.03;
+  _ikRifleQuat.setFromEuler(new THREE.Euler(aimPitch, aimYaw, 0.08, 'YXZ'));
+  _ikMatRifle.compose(_ikRiflePos, _ikRifleQuat, _ikRifleScale);
+
+  // Exact world-space grip targets on the M4A1 (pistol grip + forward handguard)
+  _ikRightGrip.set(0.0, -0.055, -0.03).applyMatrix4(_ikMatRifle);
+  _ikLeftGrip.set(-0.015, -0.025, 0.23).applyMatrix4(_ikMatRifle);
+
+  // Natural downward-outward elbow poles
+  _ikRightPole.copy(_ikSpinePos).addScaledVector(_ikRight, 0.55).addScaledVector(_ikUp, -0.35).addScaledVector(_ikFwd, 0.05);
+  _ikLeftPole.copy(_ikSpinePos).addScaledVector(_ikRight, -0.45).addScaledVector(_ikUp, -0.45).addScaledVector(_ikFwd, 0.18);
+
+  solveTwoBoneArmIK(b.RightArm, b.RightForeArm, b.RightHand, _ikRightGrip, _ikRightPole);
+  solveTwoBoneArmIK(b.LeftArm, b.LeftForeArm, b.LeftHand, _ikLeftGrip, _ikLeftPole);
+
+  // Lock M4A1 cleanly into RightHand's local space so it matches _ikMatRifle exactly
+  if (u.handAttached && b.RightHand) {
+    b.RightHand.updateMatrixWorld(true);
+    _ikMatHandInv.copy(b.RightHand.matrixWorld).invert();
+    _ikMatLocal.multiplyMatrices(_ikMatHandInv, _ikMatRifle);
+    _ikMatLocal.decompose(u.weapon.position, u.weapon.quaternion, u.weapon.scale);
+  }
+}
+
 function advanceDemo(dt) {
   elapsed += dt;
   if (ready) {
@@ -1439,6 +1857,7 @@ function advanceDemo(dt) {
       } else {
         u.root.rotation.y = u.cfg.yaw + Math.sin(elapsed * 0.75 + u.phase) * 0.09;
       }
+      applyRifleGripPose(u, elapsed);
       projectContactShadow(u.contact, u.root.position.x, u.root.position.z, u.root.rotation.y, getTerrainHeight);
     }
 
