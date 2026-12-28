@@ -1,0 +1,113 @@
+{
+  "shader": {
+    "ok": true,
+    "three": "170",
+    "results": {
+      "desktop": {
+        "colors": 10501,
+        "sum": 14554474
+      },
+      "balanced": {
+        "colors": 10405,
+        "sum": 14547939
+      },
+      "mobile": {
+        "colors": 10526,
+        "sum": 14580246
+      }
+    }
+  },
+  "profiles": {
+    "desktop": {
+      "elapsed_s": 63.49,
+      "stats": {
+        "fps": null,
+        "frameMs": null,
+        "triangles": 1278432,
+        "squadCount": 4,
+        "profile": "desktop",
+        "seed": 2026,
+        "pixelRatio": 1.5,
+        "drawingWidth": 1920,
+        "drawingHeight": 1080,
+        "shadowSize": 4096,
+        "ao": true,
+        "bloom": true,
+        "packedArm": true,
+        "renderCalls": 1276,
+        "renderTriangles": 4107569,
+        "particles": 86,
+        "particleLimit": 86,
+        "debris": 27,
+        "debrisLimit": 40,
+        "pooledLights": 3,
+        "handAttached": 4,
+        "textureCount": 124,
+        "detailWidth": 150,
+        "landscapeWidth": 290,
+        "buildings": 8,
+        "ruinedBuildings": 2,
+        "treeCount": 87,
+        "treeTriangles": 223008,
+        "grassTufts": 4900,
+        "turretParts": 9,
+        "nearTreeCount": 64,
+        "backgroundTreeCount": 23,
+        "muzzleLocal": [
+          -0.03817112694345765,
+          0.6194558717163514,
+          7.30542678833008
+        ],
+        "poses": [
+          "moving",
+          "crouch",
+          "low-cover",
+          "brace"
+        ]
+      },
+      "diagnostics": {
+        "muzzle": [
+          0.016517771385293756,
+          2.360211906010892,
+          -1.3976910600766341
+        ],
+        "turretParts": 9,
+        "poses": [
+          {
+            "type": "moving",
+            "hips": [
+              1.5888591891473218,
+              0.9522102193373747,
+              4.691900601530053
+            ]
+          },
+          {
+            "type": "crouch",
+            "hips": [
+              3.100702417281591,
+              0.742704833313035,
+              4.148758088693112
+            ]
+          },
+          {
+            "type": "low-cover",
+            "hips": [
+              4.550750930241175,
+              0.6179128510228112,
+              3.898786806897257
+            ]
+          },
+          {
+            "type": "brace",
+            "hips": [
+              6.100657714014438,
+              0.9244205516434998,
+              3.7987338459782216
+            ]
+          }
+        ]
+      },
+      "errors": []
+    }
+  }
+}

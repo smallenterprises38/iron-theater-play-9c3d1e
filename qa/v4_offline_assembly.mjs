@@ -1,0 +1,78 @@
+// Run: node qa/v4_offline_assembly.mjs [desktop|balanced|mobile] [optional output directory]
+// Real Three r170 loads every supplied GLB, constructs the full demo scene,
+// evaluates the rig and animation, validates finite geometry and scene budget.
+// No browser or actual WebGL rendering; the renderer/DOM are intentionally mocked.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+process.env.IRON_OFFLINE_ASSEMBLY='1';
+await import('./local-three-loader.mjs');
+const THREE=await import('three');
+const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
+const {RGBELoader}=await import('three/addons/loaders/RGBELoader.js');
+const root=fileURLToPath(new URL('../',import.meta.url));
+const quality=process.argv[2]||'desktop', output=process.argv[3]?path.resolve(process.argv[3]):null;
+if(!['desktop','balanced','mobile'].includes(quality))throw new Error('Invalid quality');
+if(output)await fs.mkdir(output,{recursive:true});
+const els=new Map();
+const el=()=>({style:{},classList:{add(){},toggle(){},remove(){}},addEventListener(){},appendChild(){},setAttribute(){},textContent:'',value:''});
+globalThis.document={getElementById(id){if(!els.has(id))els.set(id,el());return els.get(id);},querySelectorAll:()=>[]};
+globalThis.window={innerWidth:1280,innerHeight:720,devicePixelRatio:1,addEventListener(){}};
+globalThis.location={search:'?qa=1&quality='+quality+'&seed=2026',href:'http://localhost/demo.html?qa=1',assign(){}};
+globalThis.matchMedia=()=>({matches:false});
+globalThis.requestAnimationFrame=()=>1;
+globalThis.self=globalThis;
+globalThis.Image=class {set src(v){this.height=1;this.width=1;queueMicrotask(()=>this.onload?.());}};
+let imageId=0;
+globalThis.createImageBitmap=async blob=>{
+  const image={width:4,height:4,close(){}};
+  if(output){
+    const ext=blob.type.includes('webp')?'webp':blob.type.includes('jpeg')?'jpg':'png';
+    const target=path.join(output,'embedded-'+imageId+++'.'+ext);
+    await fs.writeFile(target,Buffer.from(await blob.arrayBuffer()));image.previewPath=target;
+  }
+  return image;
+};
+GLTFLoader.prototype.load=function(url,success,progress,fail){
+  fs.readFile(path.join(root,url)).then(b=>this.parseAsync(b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength),'')).then(success,fail);
+};
+THREE.TextureLoader.prototype.load=function(url,success,progress,fail){
+  const filename=path.join(root,url),tex=new THREE.Texture({width:4,height:4,previewPath:filename});
+  fs.access(filename).then(()=>success(tex),fail);return tex;
+};
+RGBELoader.prototype.load=function(url,success,progress,fail){
+  const tex=new THREE.DataTexture(new Uint8Array([128,128,128,255]),1,1);
+  fs.access(path.join(root,url)).then(()=>success(tex),fail);return tex;
+};
+await import('../demo/demo.js');
+const start=Date.now();
+while(!window.__DEMO__?.ready){
+  if(els.get('loader-status')?.textContent?.startsWith('Error:'))throw new Error(els.get('loader-status').textContent);
+  if(Date.now()-start>60000)throw new Error('assembly timeout');
+  await new Promise(r=>setTimeout(r,20));
+}
+const demo=window.__DEMO__, data=demo.getSceneForTest();
+demo.setCamera('village');demo.stepAndRender(.25);
+const stats=demo.getStats(), diagnostics=demo.getVisualDiagnostics();
+let invalid=0,meshes=0,triangles=0,skinned=0;
+for(const scene of [data.scene,data.vfxScene]){
+  scene.updateMatrixWorld(true);
+  scene.traverse(o=>{if(!o.isMesh)return;meshes++;if(o.isSkinnedMesh)skinned++;
+    const p=o.geometry.attributes.position;
+    if(!p||!p.array.every(Number.isFinite)||!o.matrixWorld.elements.every(Number.isFinite))invalid++;
+    triangles+=(o.geometry.index?.count||p.count)/3*(o.isInstancedMesh?o.count:1);
+  });
+}
+if(invalid||stats.squadCount!==4||stats.ruinedBuildings!==1||stats.turretParts!==9||stats.treeTriangles>250000||!(stats.triangles<1600000)||skinned!==4)throw new Error(JSON.stringify({stats,invalid,skinned}));
+console.log(JSON.stringify({quality,stats,diagnostics,meshes,triangles,skinned,invalid,mode:'assembly only; not GPU rendering'},null,2));
+if(output){
+  // Optional actual-scene geometry capture for a separate offline 3D inspection.
+  const {exportScene}=await import('./v4_static_export.mjs');
+  await exportScene(data.scene,data.camera,output);
+}
+const beforeDamage=demo.getStats();
+if(!demo.triggerDestruction()||demo.triggerDestruction()||demo.getStats().ruinedBuildings!==2)throw new Error('V4 structure state swap failed');
+demo.triggerSalvo();demo.stepAndRender(.035);
+const after=demo.getStats();
+if(after.debris>after.debrisLimit||after.particles>after.particleLimit||after.buildings!==beforeDamage.buildings)throw new Error('V4 combat effects budget failed');
+console.log('Damage geometry swap and salvo limits: PASS (assembly only).');

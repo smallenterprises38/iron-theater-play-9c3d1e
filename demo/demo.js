@@ -10,6 +10,10 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { PROFILES, resolveQuality, renderPixelRatio, shadowMapSize, terrainAxis, particleSlot, makeRandom } from './render-quality.js';
 import { attachTerrainMaterial } from './terrain-material.js';
+import { SLICE, BUILDINGS, terrainHeight, roadEW, roadNS, roadDist, layerWeights, hash, noise, fbm as terrainFbm, inBuilding, fieldMask } from './slice-layout.js';
+import { buildVillage, weatherArchitecture, damageVillageBuilding } from './village-buildings.js';
+import { buildWoodland, buildMeadow, makeGrassGeometry } from './village-vegetation.js';
+import { calibrateVehicleMaterials, attachAbramsTurret, weaponMuzzle, captureRestPose, applyCoverPose } from './unit-presentation.js';
 import { makeContactTexture, createContactShadow, projectContactShadow } from './contact-shadow.js';
 
 const wrap = document.getElementById('canvas-wrap');
@@ -59,13 +63,13 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.shadowMap.autoUpdate = false;
 renderer.shadowMap.needsUpdate = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 0.98;
+renderer.toneMappingExposure = 1.15;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 wrap.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0xb4bbb8);
-scene.fog = new THREE.FogExp2(0xb4bbb8, 0.0052);
+scene.background = new THREE.Color(0xb8c3cc);
+scene.fog = new THREE.FogExp2(0xb8c3cc, 0.0040);
 
 const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.25, 320);
 camera.position.set(-20.5, 22.0, 22.5);
@@ -75,7 +79,7 @@ controls.enableDamping = true;
 controls.dampingFactor = 0.06;
 controls.maxPolarAngle = Math.PI * 0.46;
 controls.minDistance = 4.0;
-controls.maxDistance = 68;
+controls.maxDistance = 118;
 controls.target.set(1.5, 1.2, -1.0);
 
 const vfxScene = new THREE.Scene();
@@ -92,12 +96,12 @@ if (useAO || useBloom) {
     gtaoPass = new GTAOPass(scene, camera, window.innerWidth, window.innerHeight);
     gtaoPass.output = GTAOPass.OUTPUT.Default;
     gtaoPass.updateGtaoMaterial({
-      radius: 0.65, distanceExponent: 1.8, thickness: 1.05, scale: 1.0,
+      radius: 0.48, distanceExponent: 1.8, thickness: 1.05, scale: 1.0,
       samples: quality.aoSamples, distanceFallOff: 1.0, screenSpaceRadius: false,
     });
     gtaoPass.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 4,
       radiusExponent: 2, rings: 2, samples: quality.aoSamples });
-    gtaoPass.blendIntensity = 0.60;
+    gtaoPass.blendIntensity = 0.36;
     composer.addPass(gtaoPass);
   }
   const vfxPass = new RenderPass(vfxScene, camera);
@@ -129,8 +133,8 @@ function renderFrame() {
 // ============================================================================
 // 2. DRAMATIC LOW-ANGLE EUROPEAN LATE-AFTERNOON SUNLIGHT & 4096 SHADOWS
 // ============================================================================
-const sun = new THREE.DirectionalLight(0xfff1dc, 2.95);
-sun.position.set(52, 36, 28); // Natural late-afternoon European daylight
+const sun = new THREE.DirectionalLight(0xfff1d9, 3.1);
+sun.position.set(-38, 45, 28); // Natural late-afternoon European daylight
 sun.castShadow = true;
 const shadowSize = shadowMapSize(quality, renderer.capabilities.maxTextureSize);
 sun.shadow.mapSize.set(shadowSize, shadowSize);
@@ -141,63 +145,22 @@ sun.shadow.camera.right = 40;
 sun.shadow.camera.top = 40;
 sun.shadow.camera.bottom = -40;
 sun.shadow.bias = -0.00022;
-sun.shadow.normalBias = 0.035;
+sun.shadow.normalBias = 0.055;
 scene.add(sun);
 
 // Cool sky / deep warm-earth ambient fill so shadows stay rich & dark
-scene.add(new THREE.HemisphereLight(0xc3d7ed, 0x726655, 0.76));
-const bounce = new THREE.DirectionalLight(0xf1dfc2, 0.18);
+scene.add(new THREE.HemisphereLight(0xcaddef, 0x8c8069, 1.15));
+const bounce = new THREE.DirectionalLight(0xe4e8f4, 0.24);
 bounce.position.set(-30, 10, -24);
 scene.add(bounce);
 
 // ============================================================================
 // 3. TERRAIN HEIGHT & RUTTED CROSSROADS LAYOUT
 // ============================================================================
-function hash2(x, z) {
-  const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453;
-  return s - Math.floor(s);
-}
-function smoothNoise(x, z) {
-  const ix = Math.floor(x), iz = Math.floor(z), fx = x - ix, fz = z - iz;
-  const ux = fx * fx * (3 - 2 * fx), uz = fz * fz * (3 - 2 * fz);
-  const a = hash2(ix, iz), b = hash2(ix + 1, iz), c = hash2(ix, iz + 1), d = hash2(ix + 1, iz + 1);
-  return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
-}
-function fbm(x, z) {
-  return smoothNoise(x, z) * 0.55 + smoothNoise(x * 2.13 + 7.1, z * 2.13 - 3.4) * 0.30 + smoothNoise(x * 4.5 - 2.3, z * 4.5 + 5.7) * 0.15;
-}
-function getRoadEWCenter(x) { return Math.sin(x * 0.042) * 1.15; }
-function getRoadNSCenter(z) { return Math.sin(z * 0.048) * 1.05; }
-function getRoadDistance(x, z) {
-  const dEW = Math.abs(z - getRoadEWCenter(x));
-  const dNS = Math.abs(x - getRoadNSCenter(z));
-  return Math.min(dEW, dNS);
-}
-function shellCraterDelta(x, z, cx, cz, rad, depth) {
-  const d = Math.hypot(x - cx, z - cz) / rad;
-  const pit = Math.exp(-d * d * 2.4) * -depth;
-  const rim = Math.exp(-Math.pow((d - 1.08) / 0.36, 2)) * (depth * 0.38);
-  return pit + rim;
-}
-function getTerrainHeight(x, z) {
-  const rDist = getRoadDistance(x, z);
-  const flatRoad = THREE.MathUtils.smoothstep(rDist, 3.4, 8.8);
-  const villageFlat = THREE.MathUtils.smoothstep(Math.hypot(x, z), 15, 34);
-  // Genuine European rolling farmland hills & gentle embankments around the village
-  const hill = (fbm(x * 0.022 + 3.1, z * 0.022 - 1.7) - 0.44) * 7.8;
-  const micro = (fbm(x * 0.16, z * 0.16) - 0.5) * 0.34;
-  // Sunken roadside drainage ditch outside the raised stone curb/shoulder
-  const ditch = Math.exp(-Math.pow((rDist - 4.85) / 0.95, 2)) * -0.32 * THREE.MathUtils.smoothstep(Math.hypot(x, z), 6.2, 9.5);
-  const crown = Math.exp(-Math.pow(rDist / 2.4, 2)) * 0.11;
-  // Muddy tank track ruts pressed along road edges & lanes
-  const rut1 = Math.exp(-Math.pow((rDist - 1.15) / 0.32, 2)) * -0.065;
-  const rut2 = Math.exp(-Math.pow((rDist - 2.35) / 0.30, 2)) * -0.050;
-  // Displaced shell craters with scorched pits & raised earth rims
-  const c1 = shellCraterDelta(x, z, 7.6, -4.4, 1.85, 0.38);
-  const c2 = shellCraterDelta(x, z, 12.4, -1.8, 1.50, 0.30);
-  const c3 = shellCraterDelta(x, z, -11.5, 3.6, 1.45, 0.28);
-  return (hill * villageFlat + micro) * flatRoad + ditch + crown + rut1 + rut2 + c1 + c2 + c3;
-}
+const hash2 = hash;
+const fbm = terrainFbm;
+const getRoadEWCenter = roadEW, getRoadNSCenter = roadNS, getRoadDistance = roadDist;
+const getTerrainHeight = terrainHeight;
 function getTerrainNormal(x, z) {
   const e = 0.35;
   return new THREE.Vector3(
@@ -291,40 +254,16 @@ async function buildTerrain() {
     loadTex('./assets/textures/brown_mud_arm.jpg', false),
     loadTex('./demo/assets/textures/gravel_road_arm.jpg', false),
   ]) : [];
-  const axis = terrainAxis(110, 26, quality.terrainInnerStep, quality.terrainOuterStep);
+  const axis = terrainAxis(SLICE.visualHalf, 32, quality.terrainInnerStep, Math.max(3.3,quality.terrainOuterStep));
   const size = axis.length;
-  const geo = new THREE.PlaneGeometry(220, 220, size - 1, size - 1);
-  geo.rotateX(-Math.PI / 2);
-  const pos = geo.attributes.position;
-  const splat = new Float32Array(pos.count * 4);
-
-  for (let i = 0; i < pos.count; i++) {
-    const x = axis[i % size], z = axis[Math.floor(i / size)];
-    pos.setXYZ(i, x, getTerrainHeight(x, z), z);
-    const rDist = getRoadDistance(x, z);
-    const n = fbm(x * 0.14 + 4.2, z * 0.14 - 2.1);
-    const distCenter = Math.hypot(x, z);
-    // Crisp weathered European asphalt crossroads (NO giant flat pebble plaza)
-    const onAsphaltRoad = 1.0 - THREE.MathUtils.smoothstep(rDist + (n - 0.5) * 0.22, 3.15, 3.65);
-    const onCrossApron = (1.0 - THREE.MathUtils.smoothstep(distCenter + (n - 0.5) * 0.6, 5.2, 6.8)) * 0.92;
-    const wAsphalt = Math.min(1.0, Math.max(onAsphaltRoad, onCrossApron));
-    // Gravel shoulders & weathered courtyard aprons flanking the village buildings
-    const wShoulder = THREE.MathUtils.smoothstep(rDist, 3.25, 3.85) * (1.0 - THREE.MathUtils.smoothstep(rDist, 4.9, 6.4));
-    const inVillageYard = (1.0 - THREE.MathUtils.smoothstep(distCenter, 12.5, 19.0)) * (1.0 - wAsphalt) * (0.35 + 0.45 * n);
-    const wGravel = Math.min(1.0, wShoulder * 0.88 + inVillageYard * 0.55);
-    // Muddy ditches, tank track edges, and shell crater soil
-    const wDitchMud = THREE.MathUtils.smoothstep(rDist, 4.1, 4.8) * (1.0 - THREE.MathUtils.smoothstep(rDist, 5.2, 6.6)) * 0.82;
-    const wCrater1 = (1.0 - THREE.MathUtils.smoothstep(Math.hypot(x - 7.6, z + 4.4), 1.8, 4.2)) * 0.95;
-    const wCrater2 = (1.0 - THREE.MathUtils.smoothstep(Math.hypot(x - 12.4, z + 1.8), 1.5, 3.5)) * 0.88;
-    const wCrater3 = (1.0 - THREE.MathUtils.smoothstep(Math.hypot(x + 11.5, z - 3.6), 1.4, 3.2)) * 0.85;
-    const wMud = Math.min(1.0, wDitchMud + wCrater1 + wCrater2 + wCrater3);
-    // Woodland floor under perimeter tree groves (outside 19m)
-    const forestMask = THREE.MathUtils.smoothstep(distCenter, 19.0, 29.0) * (1.0 - wAsphalt);
-    const wForest = Math.min(1.0, forestMask * (0.48 + 0.45 * n));
-    splat[i * 4] = wAsphalt;
-    splat[i * 4 + 1] = wMud;
-    splat[i * 4 + 2] = wForest;
-    splat[i * 4 + 3] = wGravel;
+  const geo = new THREE.PlaneGeometry(SLICE.visualHalf*2, SLICE.visualHalf*2, size-1, size-1);
+  geo.rotateX(-Math.PI/2);
+  const pos=geo.attributes.position, splat=new Float32Array(pos.count*4);
+  for(let i=0;i<pos.count;i++){
+    const x=axis[i%size],z=axis[Math.floor(i/size)];
+    pos.setXYZ(i,x,getTerrainHeight(x,z),z);
+    splat.set(layerWeights(x,z),i*4);
+    geo.attributes.uv.setXY(i,(x+SLICE.visualHalf)/(SLICE.visualHalf*2),(z+SLICE.visualHalf)/(SLICE.visualHalf*2));
   }
   geo.setAttribute('aSplat', new THREE.BufferAttribute(splat, 4));
   geo.computeVertexNormals();
@@ -344,10 +283,10 @@ function buildRoadCurbsAndPavements(stoneMat) {
   const curbGeo = new THREE.BoxGeometry(1.55, 0.22, 0.24);
   const slabGeo = new THREE.BoxGeometry(1.55, 0.14, 1.35);
   const curbMat = stoneMat.clone();
-  curbMat.color = new THREE.Color(0x88837a);
+  curbMat.color = new THREE.Color(0xb3ada2);
   curbMat.roughness = 0.92;
   const slabMat = stoneMat.clone();
-  slabMat.color = new THREE.Color(0x7c7870);
+  slabMat.color = new THREE.Color(0xa6a49b);
   slabMat.roughness = 0.94;
 
   const curbMatrices = [];
@@ -420,215 +359,7 @@ function buildRoadCurbsAndPavements(stoneMat) {
 }
 
 // Dense GPU-instanced muted European grass tufts & roadside weeds (NEVER bright lime green, NEVER on asphalt)
-function buildInstancedGrass(grassCardTex) {
-  const w = 0.56, h = 0.48;
-  const g1 = new THREE.PlaneGeometry(w, h);
-  g1.translate(0, h * 0.46, 0);
-  const g2 = g1.clone();
-  g2.rotateY(Math.PI * 0.52);
-  // Merge two crossed quads into one geometry
-  const pos1 = g1.attributes.position.array, pos2 = g2.attributes.position.array;
-  const uv1 = g1.attributes.uv.array, uv2 = g2.attributes.uv.array;
-  const idx1 = g1.index.array, idx2 = g2.index.array;
-  const pos = new Float32Array(pos1.length + pos2.length);
-  pos.set(pos1, 0); pos.set(pos2, pos1.length);
-  const uv = new Float32Array(uv1.length + uv2.length);
-  uv.set(uv1, 0); uv.set(uv2, uv1.length);
-  const idx = new Uint16Array(idx1.length + idx2.length);
-  idx.set(idx1, 0);
-  for (let i = 0; i < idx2.length; i++) idx[idx1.length + i] = idx2[i] + 4;
-  const tuftGeo = new THREE.BufferGeometry();
-  tuftGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  tuftGeo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  tuftGeo.setIndex(new THREE.BufferAttribute(idx, 1));
-  // Point all grass tuft normals upward (0,1,0) so they catch sunlight like the meadow terrain instead of turning dark on side faces
-  const upNorms = new Float32Array(pos.length);
-  for (let i = 0; i < pos.length; i += 3) { upNorms[i] = 0; upNorms[i + 1] = 1; upNorms[i + 2] = 0; }
-  tuftGeo.setAttribute('normal', new THREE.BufferAttribute(upNorms, 3));
-
-  const tuftMat = new THREE.MeshStandardMaterial({
-    map: grassCardTex, alphaTest: 0.38, transparent: false, side: THREE.DoubleSide,
-    color: 0xd8deb8, roughness: 0.94, metalness: 0.0, envMapIntensity: 0.22,
-  });
-
-  const targetCount = qualityKey === 'mobile' ? 600 : (qualityKey === 'balanced' ? 1200 : 1900);
-  const palette = [0xbac496, 0xc8c89c, 0xa8b686, 0xc6bc92, 0xb2bc8c].map(c => new THREE.Color(c));
-  const matrices = [];
-  const colors = [];
-  const dummy = new THREE.Object3D();
-
-  // Keep grass out of building footprints
-  const buildingBoxes = [
-    [-16.2, -7.4, -12.2, -5.0], [-5.2, 6.8, -16.2, -9.0], [7.8, 15.2, -14.5, -7.2],
-    [-16.2, -7.4, 7.0, 14.2], [-22.6, -15.8, 8.6, 15.8], [10.0, 19.0, 7.2, 14.4],
-  ];
-  const insideBuilding = (x, z) => buildingBoxes.some(([x0, x1, z0, z1]) => x > x0 && x < x1 && z > z0 && z < z1);
-
-  for (let i = 0; i < targetCount * 3 && matrices.length < targetCount; i++) {
-    let gx, gz;
-    if (i < targetCount * 1.1) {
-      // Roadside ditches, verges & field borders (4.3m - 8.5m from road center)
-      const along = (hash2(i * 1.37, 2.91) - 0.5) * 86;
-      const side = hash2(i * 4.1, 7.3) > 0.5 ? 1 : -1;
-      const off = 4.2 + hash2(i * 2.7, 9.1) * 4.8;
-      if (i % 2 === 0) { gx = along; gz = getRoadEWCenter(along) + side * off; }
-      else { gz = along; gx = getRoadNSCenter(along) + side * off; }
-    } else {
-      // Meadow & farmland perimeter tufts
-      const a = hash2(i * 3.17, 5.13) * Math.PI * 2;
-      const r = 7.5 + Math.sqrt(hash2(i * 1.91, 8.43)) * 42.0;
-      gx = Math.cos(a) * r; gz = Math.sin(a) * r;
-    }
-    const rDist = getRoadDistance(gx, gz);
-    if (rDist < 4.05 || Math.hypot(gx, gz) < 6.8 || insideBuilding(gx, gz)) continue;
-    // Keep clear of infantry cover pit
-    if (Math.hypot(gx - 3.6, gz - 3.8) < 3.6) continue;
-    const sc = 0.72 + hash2(gx * 1.7, gz * 2.3) * 0.92;
-    dummy.position.set(gx, getTerrainHeight(gx, gz) - 0.03, gz);
-    dummy.rotation.set((hash2(i, 3) - 0.5) * 0.14, hash2(i, 7) * Math.PI * 2, (hash2(i, 5) - 0.5) * 0.14);
-    dummy.scale.set(sc * 1.15, sc * (0.85 + hash2(i, 11) * 0.5), sc * 1.15);
-    dummy.updateMatrix();
-    matrices.push(dummy.matrix.clone());
-    colors.push(palette[i % palette.length]);
-  }
-
-  const inst = new THREE.InstancedMesh(tuftGeo, tuftMat, matrices.length);
-  for (let i = 0; i < matrices.length; i++) {
-    inst.setMatrixAt(i, matrices[i]);
-    inst.setColorAt(i, colors[i]);
-  }
-  inst.instanceMatrix.needsUpdate = true;
-  if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-  inst.castShadow = false;
-  inst.receiveShadow = true;
-  scene.add(inst);
-}
-
-// ============================================================================
-// 6. WEATHERED EUROPEAN VILLAGE ARCHITECTURE (COHESIVE WITH ABRAMS REALISM)
-// ============================================================================
-function buildModularBuilding(kitRoot, roofMat, gableMat, stoneMat, opts) {
-  const { baysX = 3, baysZ = 2, stories = 2, isFactory = false, damaged = false, tint = 0x7c766b, chimney = true } = opts;
-  const group = new THREE.Group();
-  const findPart = (name) => {
-    const f = kitRoot.getObjectByName(name);
-    if (!f) return null;
-    const c = f.clone(true);
-    c.position.set(0, 0, 0);
-    c.rotation.set(0, 0, 0);
-    return c;
-  };
-  const BAY = 3.0, W = baysX * BAY, D = baysZ * BAY, H = stories * BAY;
-
-  function placeWallSide(count, sideX, sideZ, rotY, isFront) {
-    const sideGroup = new THREE.Group();
-    sideGroup.position.set(sideX, 0, sideZ);
-    sideGroup.rotation.y = rotY;
-    for (let floor = 0; floor < stories; floor++) {
-      for (let b = 0; b < count; b++) {
-        if (damaged && floor === stories - 1 && b === 0 && isFront) continue;
-        const bayGroup = new THREE.Group();
-        bayGroup.position.set((b + 1) * BAY - (count * BAY) / 2, floor * BAY, 0);
-        const isDoorBay = isFront && floor === 0 && b === Math.floor(count / 2);
-        const wall = findPart(isDoorBay ? 'wall_door_centered_large_01' : (floor === 0 ? 'wall_window_centered_large_01' : 'wall_window_centered_large_02')) || findPart('wall_standard_standard_01');
-        const ins = findPart(isDoorBay ? 'door_centered_large_01' : (floor === 0 ? 'window_centered_large_01' : 'window_centered_large_02'));
-        if (wall) bayGroup.add(wall);
-        if (ins) bayGroup.add(ins);
-        if (!isFactory) {
-          if (floor === 0) { const dado = findPart('dado_standard_standard_01'); if (dado) bayGroup.add(dado); }
-          const corn = findPart('cornice_standard_standard_01');
-          if (corn) { corn.position.y = BAY - 0.1; bayGroup.add(corn); }
-          if (floor === stories - 1) { const crown = findPart('crown_standard_standard_01'); if (crown) { crown.position.y = BAY; bayGroup.add(crown); } }
-          if (b === 0) { const pier = findPart('wall_pier_standard_01'); if (pier) { pier.position.x = -BAY; bayGroup.add(pier); } }
-        } else {
-          const corn = findPart('cornice02_standard_standard_01');
-          if (corn) { corn.position.y = BAY - 0.08; bayGroup.add(corn); }
-        }
-        sideGroup.add(bayGroup);
-      }
-    }
-    group.add(sideGroup);
-  }
-
-  placeWallSide(baysX, 0, D / 2, 0, true);
-  placeWallSide(baysX, 0, -D / 2, Math.PI, false);
-  placeWallSide(baysZ, W / 2, 0, Math.PI / 2, false);
-  placeWallSide(baysZ, -W / 2, 0, -Math.PI / 2, false);
-
-  // Dark weathered stone foundation plinth so building grounds cleanly into uneven slopes
-  const plinth = new THREE.Mesh(new THREE.BoxGeometry(W + 0.35, 1.4, D + 0.35), stoneMat);
-  plinth.position.y = -0.58;
-  plinth.castShadow = true;
-  plinth.receiveShadow = true;
-  group.add(plinth);
-
-  // Interior dark core (prevents light leaks through windows/damage)
-  const core = new THREE.Mesh(
-    new THREE.BoxGeometry(W - 0.32, H - 0.25, D - 0.32),
-    new THREE.MeshStandardMaterial({ color: 0x161412, roughness: 0.98 })
-  );
-  core.position.y = (H - 0.25) / 2;
-  group.add(core);
-
-  // Pitched European roof with overhanging eaves + stone/brick chimney
-  const ridgeH = Math.min(2.6, D * 0.40);
-  const slopeLen = Math.hypot(D / 2 + 0.48, ridgeH);
-  const slopeAng = Math.atan2(ridgeH, D / 2 + 0.48);
-  const roofW = W + 0.72;
-  const roofOffX = 0;
-
-  for (const s of [-1, 1]) {
-    const panel = new THREE.Mesh(new THREE.BoxGeometry(roofW, 0.18, slopeLen), roofMat);
-    panel.position.set(roofOffX, H + ridgeH / 2 - 0.02, s * (D / 4 + 0.14));
-    panel.rotation.x = s * slopeAng;
-    panel.castShadow = true;
-    panel.receiveShadow = true;
-    group.add(panel);
-    // Dark weathered eaves / rain gutter trim along roof overhang
-    const gutter = new THREE.Mesh(new THREE.BoxGeometry(roofW + 0.04, 0.12, 0.14), stoneMat);
-    gutter.position.set(roofOffX, H - 0.04, s * (D / 2 + 0.42));
-    gutter.castShadow = true;
-    group.add(gutter);
-  }
-  // Ridge cap beam
-  const ridgeCap = new THREE.Mesh(new THREE.BoxGeometry(roofW + 0.10, 0.24, 0.30), stoneMat);
-  ridgeCap.position.set(roofOffX, H + ridgeH + 0.04, 0);
-  ridgeCap.castShadow = true;
-  group.add(ridgeCap);
-
-  // Solid closed gable triangles at BOTH ends (no open roof gaps)
-  const gShape = new THREE.Shape();
-  gShape.moveTo(-D / 2 - 0.05, 0); gShape.lineTo(D / 2 + 0.05, 0); gShape.lineTo(0, ridgeH + 0.04); gShape.closePath();
-  const gGeo = new THREE.ExtrudeGeometry(gShape, { depth: 0.32, bevelEnabled: false });
-  gGeo.translate(0, 0, -0.16);
-  for (const sx of [-1, 1]) {
-    const gable = new THREE.Mesh(gGeo, gableMat);
-    gable.rotation.y = Math.PI / 2;
-    gable.position.set(sx * (W / 2 - 0.04), H - 0.06, 0);
-    gable.castShadow = true;
-    gable.receiveShadow = true;
-    group.add(gable);
-  }
-
-  // Weathered masonry chimney stack
-  if (chimney) {
-    const ch = new THREE.Mesh(new THREE.BoxGeometry(0.72, 1.85, 0.72), stoneMat);
-    ch.position.set(roofOffX + (damaged ? 0.8 : -W * 0.24), H + ridgeH - 0.25, -0.45);
-    ch.castShadow = true;
-    ch.receiveShadow = true;
-    group.add(ch);
-    const chCap = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.14, 0.86), stoneMat);
-    chCap.position.set(ch.position.x, ch.position.y + 0.96, ch.position.z);
-    group.add(chCap);
-  }
-
-  // Apply cohesive weathering/desaturation to all facade meshes
-  weatherBuildingClone(group, tint, 0.87, 0.34);
-  // Restore roof & stone plinth materials after weathering pass
-  return group;
-}
-
-// Stone courtyard walls & weathered wooden paddock fences (Sudden Strike 4 / CoH3 village detail)
+// Village construction and vegetation live in independent V4 modules.
 function addStoneWall(x1, z1, x2, z2, mat, height = 1.35) {
   const len = Math.hypot(x2 - x1, z2 - z1);
   const mx = (x1 + x2) / 2, mz = (z1 + z2) / 2;
@@ -706,7 +437,8 @@ class CombatVFX {
     this.decalGroup = new THREE.Group();
     scene.add(this.decalGroup);
     vfxScene.add(new THREE.AmbientLight(0xffffff, 0.9));
-    this.debrisGeo = new THREE.DodecahedronGeometry(0.11, 0);
+    this.debrisGeo = new THREE.BoxGeometry(.13,.085,.18);
+    this.debrisLimit=qualityKey==="mobile"?16:qualityKey==="balanced"?28:40;
     this.debrisMat = new THREE.MeshStandardMaterial({ color: 0x6a6359, roughness: 0.94 });
   }
 
@@ -751,19 +483,19 @@ class CombatVFX {
   spawnMuzzleBlast(pos, dir, isCannon = true) {
     if (isCannon) {
       // Sudden Strike 4 style sharp golden-white muzzle blast + wide warm ground dust shockwave
-      this.spawnSprite(this.texFlash, pos.clone().addScaledVector(dir, 0.35), dir.clone().multiplyScalar(2.4), 1.8, 3.9, 0.14, 0xfff3cc, 1.0, true, 0.85, 0);
-      this.spawnSprite(this.texFire, pos.clone().addScaledVector(dir, 0.7), dir.clone().multiplyScalar(3.6), 1.3, 3.2, 0.22, 0xffae44, 0.92, true, 0.88, 0.15);
+      this.spawnSprite(this.texFlash, pos.clone().addScaledVector(dir, .72), dir.clone().multiplyScalar(4.4), .85, 1.6, .10, 0xfff3cc, 1.0, true, 0.85, 0);
+      this.spawnSprite(this.texFire, pos.clone().addScaledVector(dir, 1.05), dir.clone().multiplyScalar(4.8), .65, 1.85, .17, 0xffae44, 0.92, true, 0.88, 0.15);
       // Forward muzzle smoke puff (warm dusty tan-grey)
-      for (let i = 0; i < detailCount(10); i++) {
+      for (let i = 0; i < detailCount(6); i++) {
         const spread = new THREE.Vector3((random() - 0.5) * 2.2, random() * 0.9, (random() - 0.5) * 2.2);
-        this.spawnSprite(this.texSmoke, pos.clone().addScaledVector(dir, 0.8 + random() * 1.1),
+        this.spawnSprite(this.texSmoke, pos.clone().addScaledVector(dir, 1.3 + random() * .8),
           dir.clone().multiplyScalar(3.0 + random() * 2.5).add(spread),
-          1.2, 4.6 + random() * 1.8, 2.2 + random() * 1.4, 0xc4baaa, 0.44, false, 0.92, 0.45);
+          0.85, 3.2 + random() * 1.1, 2.2 + random() * 1.4, 0xc4baaa, 0.44, false, 0.92, 0.45);
       }
       // Ground dust shockwave kicked up under the cannon barrel
       const groundPos = pos.clone();
       groundPos.y = getTerrainHeight(pos.x, pos.z) + 0.35;
-      const dustCount = detailCount(12);
+      const dustCount = detailCount(6);
       for (let i = 0; i < dustCount; i++) {
         const a = (i / dustCount) * Math.PI * 2 + random() * 0.3;
         const spd = 2.6 + random() * 2.0;
@@ -774,7 +506,7 @@ class CombatVFX {
       this.pulseLight(pos.clone().addScaledVector(dir, 1.2), 0xffb858, 18, 26, 0.22);
     } else {
       // M4A1 / Coax crisp golden flash
-      this.spawnSprite(this.texFlash, pos, dir.clone().multiplyScalar(0.8), 0.34, 0.78, 0.06, 0xffe498, 0.95, true, 0.9, 0);
+      this.spawnSprite(this.texFlash, pos, dir.clone().multiplyScalar(0.8), 0.17, 0.33, 0.055, 0xfff1cb, 0.88, true, 0.9, 0);
       this.spawnSprite(this.texSmoke, pos, new THREE.Vector3(0.3, 0.4, -0.2), 0.28, 1.0, 0.75, 0xc8bfb2, 0.22, false, 0.95, 0.35);
     }
   }
@@ -795,10 +527,11 @@ class CombatVFX {
     const dist = dir.length();
     if (dist < 0.001) return;
     dir.normalize();
-    const len = isHeavy ? 3.2 : 1.7;
-    const rad = isHeavy ? 0.055 : 0.022;
+    const len = isHeavy ? 1.25 : .72;
+    const rad = isHeavy ? 0.020 : 0.009;
     const geo = new THREE.CylinderGeometry(rad, rad * 0.45, len, 6);
     geo.rotateX(Math.PI / 2);
+    geo.translate(0,0,len*.5);
     const mat = new THREE.MeshBasicMaterial({
       color: isHeavy ? 0xffe49a : 0xffcc66,
       transparent: true,
@@ -815,12 +548,12 @@ class CombatVFX {
 
   spawnExplosion(pos, scale = 1.0, addCrater = true) {
     // Bright, short-lived fiery explosion core
-    this.spawnSprite(this.texFlash, pos.clone().add(new THREE.Vector3(0, 0.9, 0)), new THREE.Vector3(0, 0.8, 0), 2.4 * scale, 6.2 * scale, 0.20, 0xfff0c0, 1.0, true, 0.88, 0.3);
+    this.spawnSprite(this.texFlash, pos.clone().add(new THREE.Vector3(0, 0.9, 0)), new THREE.Vector3(0, 0.8, 0), 1.45 * scale, 3.4 * scale, 0.14, 0xfff0c0, 1.0, true, 0.88, 0.3);
     for (let i = 0; i < detailCount(6); i++) {
       const off = new THREE.Vector3((random() - 0.5) * 1.3 * scale, 0.5 + random() * 1.1 * scale, (random() - 0.5) * 1.3 * scale);
       this.spawnSprite(this.texFire, pos.clone().add(off),
         new THREE.Vector3((random() - 0.5) * 2.2, 2.0 + random() * 2.2, (random() - 0.5) * 2.2),
-        1.5 * scale, 4.4 * scale, 0.55 + random() * 0.35, i % 2 === 0 ? 0xff9a2e : 0xffc855, 0.95, true, 0.92, 0.6);
+        1.1 * scale, 2.85 * scale, 0.55 + random() * 0.35, i % 2 === 0 ? 0xff9a2e : 0xffc855, 0.95, true, 0.92, 0.6);
     }
     // Soft sunlit dusty warm-grey billowing smoke clouds (CoH3 style — NO harsh black dots!)
     const smokeTints = [0xbdb4a5, 0xa59c8e, 0xc9c0b0, 0x8f8679, 0x777067];
@@ -829,7 +562,7 @@ class CombatVFX {
       const col = smokeTints[i % smokeTints.length];
       this.spawnSprite(this.texSmoke, pos.clone().add(off),
         new THREE.Vector3(0.9 + (random() - 0.5) * 2.2, 1.1 + random() * 1.6, -0.4 + (random() - 0.5) * 2.0),
-        2.8 * scale, (9.2 + random() * 3.5) * scale, 5.5 + random() * 3.0, col, 0.58, false, 0.95, 0.38);
+        1.65 * scale, (5.0 + random() * 2.1) * scale, 5.5 + random() * 3.0, col, 0.58, false, 0.95, 0.38);
     }
     // Ground dust blast ring
     const blastDustCount = detailCount(6);
@@ -847,6 +580,16 @@ class CombatVFX {
     }
     this.pulseLight(pos.clone().add(new THREE.Vector3(0, 1.8, 0)), 0xff8e30, 26 * scale, 30, 0.45);
 
+    // Short-lived masonry and earth fragments add true 3D motion to the
+    // visual explosion. Shared mesh geometry/material; fixed per-profile cap.
+    for(let i=0;i<detailCount(9);i++){
+      if(this.debris.length>=this.debrisLimit){const first=this.debris.shift();this.group.remove(first.mesh);}
+      const m=new THREE.Mesh(this.debrisGeo,this.debrisMat);
+      m.position.copy(pos).add(new THREE.Vector3((random()-.5)*.8,.24+random()*.35,(random()-.5)*.8));
+      m.rotation.set(random()*3,random()*3,random()*3);m.scale.setScalar(.52+random()*.92);
+      this.group.add(m);
+      this.debris.push({mesh:m,vel:new THREE.Vector3((random()-.5)*3.2,1.5+random()*2.2,(random()-.5)*3.2),age:0,life:1.0+random()*1.1});
+    }
     if (addCrater) {
       if (this.craters.length >= quality.craters) {
         const old = this.craters.shift();
@@ -867,18 +610,18 @@ class CombatVFX {
 
   // Continuous CoH3-style billowing sunlit dusty smoke & flickering fire at burning strongpoint
   spawnAmbientFireAndSmoke(pos, dt) {
-    if (random() < dt * 10) {
+    if (random() < dt * 5) {
       this.spawnSprite(this.texFire,
         pos.clone().add(new THREE.Vector3((random() - 0.5) * 0.85, 0.35 + random() * 0.35, (random() - 0.5) * 0.85)),
         new THREE.Vector3(0.25 + (random() - 0.5) * 0.4, 1.3 + random() * 0.9, -0.15 + (random() - 0.5) * 0.4),
-        0.9, 2.2, 0.65 + random() * 0.3, random() > 0.35 ? 0xff9a28 : 0xffd260, 0.92, true, 0.95, 0.4, 0);
+        0.55, 1.45, 0.50 + random() * 0.3, random() > 0.35 ? 0xffab5d : 0xffe0a0, 0.92, true, 0.95, 0.4, 0);
     }
-    if (random() < dt * 5.2) {
-      const tints = [0xa89f92, 0x938a7e, 0xbab1a3, 0x7b746b];
+    if (random() < dt * 4.0) {
+      const tints = [0x625e55, 0x7f796e, 0x938e83, 0x68665d];
       this.spawnSprite(this.texSmoke,
         pos.clone().add(new THREE.Vector3((random() - 0.5) * 1.1, 1.0, (random() - 0.5) * 1.1)),
-        new THREE.Vector3(1.15 + (random() - 0.5) * 0.5, 1.15 + random() * 0.65, -0.55 + (random() - 0.5) * 0.5),
-        1.8, 7.6 + random() * 2.8, 5.2 + random() * 2.2, tints[Math.floor(random() * tints.length)], 0.38, false, 0.985, 0.25, 0);
+        new THREE.Vector3(1.15 + (random() - 0.5) * 0.5, 1.55 + random() * .85, -0.55 + (random() - 0.5) * 0.5),
+        1.15, 5.0 + random() * 1.8, 6.2 + random() * 2.2, tints[Math.floor(random() * tints.length)], 0.48, false, 0.985, 0.25, 0);
     }
   }
 
@@ -981,11 +724,11 @@ const audio = new CombatAudio();
 // 9. CAMERA PRESETS (FRAMED LIKE SUDDEN STRIKE 4 & COMPANY OF HEROES 3)
 // ============================================================================
 const CAM_PRESETS = {
-  overview: { pos: new THREE.Vector3(-22.5, 23.5, 24.5), target: new THREE.Vector3(1.5, 0.8, -1.5) },
-  tank:     { pos: new THREE.Vector3(-10.5, 3.4, 6.4),   target: new THREE.Vector3(-1.4, 1.65, -0.6) },
-  squad:    { pos: new THREE.Vector3(4.2, 2.15, 7.6),    target: new THREE.Vector3(3.8, 1.15, 3.4) },
-  village:  { pos: new THREE.Vector3(-5.8, 10.8, 13.8),  target: new THREE.Vector3(2.2, 1.4, -2.0) },
-  combat:   { pos: new THREE.Vector3(-5.2, 9.8, 12.2),   target: new THREE.Vector3(6.8, 1.6, -4.2) },
+  overview: { pos: new THREE.Vector3(-39, 43, 45), target: new THREE.Vector3(0, 0.8, -4) },
+  tank:     { pos: new THREE.Vector3(-11.4, 3.9, 5.9),   target: new THREE.Vector3(-2.2, 1.55, -0.3) },
+  squad:    { pos: new THREE.Vector3(3.4, 2.6, 8.5),    target: new THREE.Vector3(4.2, 1.05, 2.8) },
+  village:  { pos: new THREE.Vector3(-12.0, 16.8, 19.5),  target: new THREE.Vector3(3.8, 1.3, -4.0) },
+  combat:   { pos: new THREE.Vector3(-5.2, 12.8, 16.2),   target: new THREE.Vector3(8.8, 2.6, -7.2) },
 };
 let camLerp = null;
 function setCamera(name, instant = false) {
@@ -999,10 +742,12 @@ function setCamera(name, instant = false) {
 // 10. MAIN SCENE ASSEMBLY
 // ============================================================================
 let vfx, abramsRig, squadUnits = [], mixers = [], totalTriangles = 0;
-let burningPos = new THREE.Vector3(8.2, 0.2, -5.2);
+let burningPos = new THREE.Vector3(9.4, 0.2, -6.5);
 let burningLight = null;
 let contactTexture = null;
 let ready = false;
+let villageRoots=[],villageMats=null;
+const visualStats={detailWidth:SLICE.half*2,landscapeWidth:SLICE.visualHalf*2,buildings:0,ruinedBuildings:0,treeCount:0,treeTriangles:0,grassTufts:0,turretParts:0};
 function addContact(x, z, yaw, rx, rz, opacity = quality.contactOpacity) {
   if (!contactTexture) contactTexture = makeContactTexture();
   const contact = createContactShadow(contactTexture, opacity, rx, rz);
@@ -1018,7 +763,7 @@ async function init() {
   const envRT = pmrem.fromEquirectangular(hdrTex);
   scene.environment = envRT.texture;
   // Restrained overcast-daylight HDRI fill (eliminates glossy plastic reflections)
-  scene.environmentIntensity = 0.46;
+  scene.environmentIntensity = 0.71;
   hdrTex.dispose(); pmrem.dispose();
 
   await buildTerrain();
@@ -1037,129 +782,60 @@ async function init() {
 
   setProgress(52, 'Loading European architecture, sandbags & modern battlefield props...');
   const [
-    aptGltf, facGltf, fortGltf, barrierGltf, sandbagsGltf, poleGltf,
-    crateGltf, ammoGltf, barrelGltf, jerryGltf,
-    clayRoofD, clayRoofN, clayRoofA, slateRoofD, slateRoofN, slateRoofA,
-    stoneD, stoneN, stoneA, barkD, barkN,
+    barrierGltf, sandbagsGltf, poleGltf, crateGltf, ammoGltf, barrelGltf, jerryGltf,
+    clayD,clayN,clayA,slateD,slateN,slateA,stoneD,stoneN,stoneA,
+    beigeD,beigeN,beigeA,brickD,brickN,brickA,barkD,barkN,metalD,metalN
   ] = await Promise.all([
-    loadGLB('./demo/assets/ph_apartments_facade.glb'),
-    loadGLB('./demo/assets/ph_factory_facade.glb'),
-    loadGLB('./demo/assets/ph_fort.glb'),
-    loadGLB('./demo/assets/ph_barrier.glb'),
-    loadGLB('./demo/assets/g3d_sandbags.glb'),
-    loadGLB('./demo/assets/g3d_utility_pole.glb'),
-    loadGLB('./demo/assets/ph_crate.glb'),
-    loadGLB('./demo/assets/ph_ammo_box.glb'),
-    loadGLB('./demo/assets/ph_barrel.glb'),
-    loadGLB('./demo/assets/ph_jerrycan.glb'),
-    loadTex('./assets/textures/clay_roof_tiles_02_diff.jpg', true, 3),
-    loadTex('./assets/textures/clay_roof_tiles_02_nor.jpg', false, 3),
-    loadTex('./assets/textures/clay_roof_tiles_02_arm.jpg', false, 3),
-    loadTex('./assets/textures/grey_roof_tiles_02_diff.jpg', true, 3),
-    loadTex('./assets/textures/grey_roof_tiles_02_nor.jpg', false, 3),
-    loadTex('./assets/textures/grey_roof_tiles_02_arm.jpg', false, 3),
-    loadTex('./assets/textures/castle_wall_slates_diff.jpg', true, 2),
-    loadTex('./assets/textures/castle_wall_slates_nor.jpg', false, 2),
-    loadTex('./assets/textures/castle_wall_slates_arm.jpg', false, 2),
-    loadTex('./assets/textures/bark_diff.jpg', true, 2),
-    loadTex('./assets/textures/bark_nor.jpg', false, 2),
+    loadGLB('./demo/assets/v4_barrier_lod.glb'),loadGLB('./demo/assets/g3d_sandbags.glb'),
+    loadGLB('./demo/assets/g3d_utility_pole.glb'),loadGLB('./demo/assets/ph_crate.glb'),
+    loadGLB('./demo/assets/ph_ammo_box.glb'),loadGLB('./demo/assets/ph_barrel.glb'),loadGLB('./demo/assets/ph_jerrycan.glb'),
+    loadTex('./assets/textures/clay_roof_tiles_02_diff.jpg',true,.60),loadTex('./assets/textures/clay_roof_tiles_02_nor.jpg',false,.60),loadTex('./assets/textures/clay_roof_tiles_02_arm.jpg',false,.60),
+    loadTex('./assets/textures/grey_roof_tiles_02_diff.jpg',true,.68),loadTex('./assets/textures/grey_roof_tiles_02_nor.jpg',false,.68),loadTex('./assets/textures/grey_roof_tiles_02_arm.jpg',false,.68),
+    loadTex('./assets/textures/castle_wall_slates_diff.jpg',true,.48),loadTex('./assets/textures/castle_wall_slates_nor.jpg',false,.48),loadTex('./assets/textures/castle_wall_slates_arm.jpg',false,.48),
+    loadTex('./assets/textures/beige_wall_001_diff.jpg',true,.42),loadTex('./assets/textures/beige_wall_001_nor.jpg',false,.42),loadTex('./assets/textures/beige_wall_001_arm.jpg',false,.42),
+    loadTex('./assets/textures/brick_wall_001_diff.jpg',true,.60),loadTex('./assets/textures/brick_wall_001_nor.jpg',false,.60),loadTex('./assets/textures/brick_wall_001_arm.jpg',false,.60),
+    loadTex('./assets/textures/bark_diff.jpg',true,1),loadTex('./assets/textures/bark_nor.jpg',false,1),
+    loadTex('./assets/textures/green_metal_rust_diff.jpg',true,.50),loadTex('./assets/textures/green_metal_rust_nor.jpg',false,.50),
   ]);
-
-  setProgress(76, 'Loading photogrammetry broadleaf trees, European hedgerows & grass...');
-  const [treeGltf, shrubGltf, rockGltf, fernGltf, stumpGltf, trunkGltf, branchGltf, grassCardTex] = await Promise.all([
-    loadGLB('./demo/assets/ph_tree_broadleaf.glb'),
-    loadGLB('./demo/assets/ph_shrub_02.glb'),
-    loadGLB('./demo/assets/ph_rock_moss.glb'),
-    loadGLB('./demo/assets/ph_fern.glb'),
-    loadGLB('./demo/assets/ph_stump.glb'),
-    loadGLB('./demo/assets/ph_dead_trunk.glb'),
-    loadGLB('./demo/assets/ph_branches.glb'),
-    loadTex('./assets/textures/vfx_grass_card.png', true),
+  setProgress(76,'Assembling original village, woodland and agricultural surroundings…');
+  const [oakGltf, shrinkGltf, rockGltf, grassCardTex] = await Promise.all([
+    loadGLB('./assets/models/oak_tree.glb'),loadGLB('./demo/assets/ph_shrub_02.glb'),
+    loadGLB('./demo/assets/v4_rock_lod.glb'),loadTex('./assets/textures/vfx_grass_card.png',true)
   ]);
-
-  vfx = new CombatVFX({ smoke: vfxSmoke, fire: vfxFire, flash: vfxFlash, crater: vfxCrater });
-
-  // Shared weathered European materials (NO bright orange, NO clean plastic!)
-  const agedTerracottaRoof = new THREE.MeshStandardMaterial({
-    map: clayRoofD, normalMap: clayRoofN, roughnessMap: clayRoofA, aoMap: clayRoofA,
-    color: 0x8f6b56, roughness: 0.88, metalness: 0.04, envMapIntensity: 0.30,
-  });
-  const agedSlateRoof = new THREE.MeshStandardMaterial({
-    map: slateRoofD, normalMap: slateRoofN, roughnessMap: slateRoofA, aoMap: slateRoofA,
-    color: 0x5c626a, roughness: 0.86, metalness: 0.08, envMapIntensity: 0.32,
-  });
-  const weatheredStoneMat = new THREE.MeshStandardMaterial({
-    map: stoneD, normalMap: stoneN, roughnessMap: stoneA, aoMap: stoneA,
-    color: 0x9c9487, roughness: 0.91, metalness: 0.02, envMapIntensity: 0.30,
-  });
-  const gablePlasterMat = new THREE.MeshStandardMaterial({
-    map: stoneD, normalMap: stoneN, color: 0x91897d, roughness: 0.92, metalness: 0.02, envMapIntensity: 0.28,
-  });
-  const weatheredWoodMat = new THREE.MeshStandardMaterial({
-    map: barkD, normalMap: barkN, color: 0x6b5a47, roughness: 0.92, metalness: 0.02, envMapIntensity: 0.28,
-  });
-
-  // --------------------------------------------------------------------------
-  // A. COHESIVE WEATHERED EUROPEAN VILLAGE BLOCKS (8 BUILDINGS + COURTYARDS)
-  // --------------------------------------------------------------------------
-  const buildings = [
-    // NW block — weathered stone/ochre townhouse + adjoining stone outbuilding
-    { kit: aptGltf.scene, roof: agedSlateRoof,      opts: { baysX: 3, baysZ: 2, stories: 2, tint: 0xa69f93 }, x: -11.8, z: -8.6,  rot: 0.04 },
-    // NE block — soot-stained brick hall + battle-damaged corner townhouse
-    { kit: facGltf.scene, roof: agedSlateRoof,      opts: { baysX: 4, baysZ: 2, stories: 2, isFactory: true, tint: 0x9c8879 }, x: 0.8,   z: -12.6, rot: -0.02 },
-    { kit: aptGltf.scene, roof: agedTerracottaRoof, opts: { baysX: 2, baysZ: 2, stories: 2, damaged: false, tint: 0x948b7e }, x: 11.4,  z: -10.8, rot: -0.10 },
-    // SW block — weathered European plaster cottage + rear barn
-    { kit: aptGltf.scene, roof: agedSlateRoof,      opts: { baysX: 3, baysZ: 2, stories: 2, tint: 0xaba294 }, x: -11.8, z: 10.6,  rot: Math.PI + 0.03 },
-    { kit: facGltf.scene, roof: agedTerracottaRoof, opts: { baysX: 2, baysZ: 2, stories: 1, isFactory: true, tint: 0x9a897b }, x: -19.2, z: 12.2,  rot: Math.PI / 2 },
-    // SE block — European farmhouse flanking the lane
-    { kit: facGltf.scene, roof: agedTerracottaRoof, opts: { baysX: 3, baysZ: 2, stories: 2, isFactory: true, tint: 0x9c8b7d }, x: 14.5,  z: 10.8,  rot: Math.PI - 0.08 },
-  ];
-  for (const b of buildings) {
-    const m = buildModularBuilding(b.kit, b.roof, gablePlasterMat, weatheredStoneMat, b.opts);
-    m.position.set(b.x, getTerrainHeight(b.x, b.z) - 0.08, b.z);
-    m.rotation.y = b.rot;
-    scene.add(m);
-  }
-  buildRoadCurbsAndPavements(weatheredStoneMat);
-  buildInstancedGrass(grassCardTex);
-
-  // Ruined stone fort archway & masonry courtyard walls at the damaged NE corner
-  const fortArch = fortGltf.scene.getObjectByName('modular_fort_01_doorway_arch')?.clone(true);
-  const fortWall = fortGltf.scene.getObjectByName('modular_fort_01_wall_02')?.clone(true);
-  const fortCorner = fortGltf.scene.getObjectByName('modular_fort_01_wall_01')?.clone(true);
-  if (fortArch) {
-    fortArch.scale.setScalar(0.82);
-    fortArch.position.set(10.8, getTerrainHeight(10.8, -6.4) - 0.05, -6.4);
-    fortArch.rotation.y = -0.18;
-    weatherBuildingClone(fortArch, 0x827d73, 0.92, 0.30);
-    scene.add(fortArch);
-  }
-  if (fortWall) {
-    fortWall.scale.setScalar(0.75);
-    fortWall.position.set(6.4, getTerrainHeight(6.4, -7.2) - 0.08, -7.2);
-    fortWall.rotation.y = 0.08;
-    weatherBuildingClone(fortWall, 0x7a756b, 0.92, 0.30);
-    scene.add(fortWall);
-  }
-  if (fortCorner) {
-    fortCorner.scale.setScalar(0.68);
-    fortCorner.position.set(-7.2, getTerrainHeight(-7.2, -5.2) - 0.08, -5.2);
-    fortCorner.rotation.y = Math.PI / 2;
-    weatherBuildingClone(fortCorner, 0x7e786e, 0.92, 0.30);
-    scene.add(fortCorner);
-  }
-
-  // Continuous village stone courtyard walls & wooden paddock fences framing the lanes
-  addStoneWall(-16.8, -5.0, -7.8, -5.0, weatheredStoneMat, 1.35);
-  addStoneWall(-6.5, -13.5, -6.5, -5.6, weatheredStoneMat, 1.35);
-  addStoneWall(14.0, -6.0, 23.0, -6.0, weatheredStoneMat, 1.25);
-  addStoneWall(-17.0, 6.2, -7.6, 6.2, weatheredStoneMat, 1.25);
-  addWoodenFence(-26.0, -4.8, -17.2, -4.8, weatheredWoodMat);
-  addWoodenFence(-26.0, 5.8, -17.4, 5.8, weatheredWoodMat);
-  addWoodenFence(5.2, 6.4, 13.8, 6.4, weatheredWoodMat);
-  addWoodenFence(18.5, 5.6, 28.0, 5.6, weatheredWoodMat);
-  addWoodenFence(-5.4, 14.2, -5.4, 24.5, weatheredWoodMat);
-  addWoodenFence(5.2, 13.2, 5.2, 24.5, weatheredWoodMat);
+  vfx=new CombatVFX({smoke:vfxSmoke,fire:vfxFire,flash:vfxFlash,crater:vfxCrater});
+  const material=(map,normalMap,arm,color,roughness=.92,normalScale=.50)=>new THREE.MeshStandardMaterial({map,normalMap,roughnessMap:arm,aoMap:arm,color,roughness,metalness:0,normalScale:new THREE.Vector2(normalScale,normalScale),envMapIntensity:.35});
+  const weatheredStoneMat=material(stoneD,stoneN,stoneA,0xbfb8a3,.95,.50);
+  const weatheredWoodMat=material(barkD,barkN,null,0x897560,.96,.32);
+  const plain=(color,roughness=.9,metalness=0)=>new THREE.MeshStandardMaterial({color,roughness,metalness,envMapIntensity:.30});
+  const villageMaterials={
+    cream:material(beigeD,beigeN,beigeA,0xe4dcc8,.94,.33),
+    ochre:material(beigeD,beigeN,beigeA,0xc5a77f,.94,.33),
+    brick:material(brickD,brickN,brickA,0xc6b09b,.93,.58),
+    stone:weatheredStoneMat,
+    clay:material(clayD,clayN,clayA,0x9ca6ad,.94,.38),
+    slate:material(slateD,slateN,slateA,0xaab2b8,.92,.50),
+    floor:plain(0x80786a),wood:weatheredWoodMat,
+    metal:material(metalD,metalN,null,0xa8a69e,.76,.35),
+    door:plain(0x57534a,.88),trim:plain(0xc5bfa9),frame:plain(0x6b6d61),
+    shutter:plain(0x7d8b7b,.9),dark:plain(0x282821,.99),
+    glass:plain(0x49575b,.23,.14)
+  };
+  for(const key of ["cream","stone","ochre","brick"])weatherArchitecture(villageMaterials[key]);
+  for(const key of ["clay","slate"])weatherArchitecture(villageMaterials[key],{roof:true});
+  const buildings=buildVillage(scene,villageMaterials);
+  villageRoots=buildings;villageMats=villageMaterials;
+  visualStats.buildings=buildings.length;visualStats.ruinedBuildings=buildings.filter(b=>b.userData.ruined).length;
+  buildRoadCurbsAndPavements(material(beigeD,beigeN,beigeA,0xbfbeb6,.96,.20));
+  visualStats.grassTufts=buildMeadow(scene,grassCardTex,qualityKey,seed);
+  // Distinct courtyards and paddocks, rather than fences encircling the entire crossroads.
+  addStoneWall(-19.1,-5.7,-10.0,-5.7,weatheredStoneMat,.82);
+  addStoneWall(-18.9,-6,-18.9,-15.0,weatheredStoneMat,.85);
+  addStoneWall(15.8,-5.8,24.5,-5.8,weatheredStoneMat,.77);
+  addWoodenFence(-25.8,6.8,-19.8,6.8,weatheredWoodMat);
+  addWoodenFence(7.8,16.0,23,16.0,weatheredWoodMat);
+  addWoodenFence(23,16.0,23,25.0,weatheredWoodMat);
+  addWoodenFence(-28,-7.2,-20.4,-7.2,weatheredWoodMat);
+  addStoneWall(-6.3,-24,-6.3,-14,weatheredStoneMat,.90);
 
   // --------------------------------------------------------------------------
   // B. MODERN UTILITY POLES WITH SAGGING OVERHEAD WIRES (CRISP LONG SHADOWS!)
@@ -1198,108 +874,27 @@ async function init() {
   // --------------------------------------------------------------------------
   // C. M1A2 SEPv3 ABRAMS TANK (MATTE WEATHERED CARC MILITARY PAINT)
   // --------------------------------------------------------------------------
-  function recalibrateMilitaryVehicleMaterials(root, dustTintHex = 0xd8d3c8) {
-    const dustTint = new THREE.Color(dustTintHex);
-    const mudTint = new THREE.Color(0x9e978b);
-    root.traverse((c) => {
-      if (!c.isMesh) return;
-      c.castShadow = true;
-      c.receiveShadow = true;
-      if (!c.material) return;
-      const mats = Array.isArray(c.material) ? c.material : [c.material];
-      const updated = mats.map((orig) => {
-        const m = orig.clone();
-        const label = ((c.name || '') + ' ' + (m.name || '')).toLowerCase();
-        // Strip glossy metallicRoughness textures that create wet-plastic specular highlights
-        m.roughnessMap = null;
-        m.metalnessMap = null;
-        if (/wheel|track|tire|rubber|bogie|sprocket/.test(label)) {
-          m.roughness = 0.94;
-          m.metalness = 0.08;
-          m.envMapIntensity = 0.26;
-          if (m.color) m.color.multiply(mudTint);
-        } else if (/gun|barrel|optic|light|bulb|glass|lens/.test(label)) {
-          m.roughness = 0.56;
-          m.metalness = 0.34;
-          m.envMapIntensity = 0.42;
-        } else {
-          // Matte weathered CARC NATO armor paint (zero plastic gloss)
-          m.roughness = 0.91;
-          m.metalness = 0.10;
-          m.envMapIntensity = 0.22;
-          if (m.color) m.color.multiply(dustTint);
-        }
-        if (m.map) m.map.anisotropy = Math.min(quality.anisotropy, renderer.capabilities.getMaxAnisotropy());
-        m.needsUpdate = true;
-        return m;
-      });
-      c.material = Array.isArray(c.material) ? updated : updated[0];
-    });
-  }
-  const abramsRoot = abramsGltf.scene;
-  recalibrateMilitaryVehicleMaterials(abramsRoot, 0xd8d3c8);
-  const abramsPivot = new THREE.Group();
-  const tankChassis = new THREE.Group();
-  abramsPivot.add(tankChassis);
-  const abramsModelWrap = new THREE.Group();
-  abramsModelWrap.scale.setScalar(0.95);
-  abramsModelWrap.add(abramsRoot);
-  tankChassis.add(abramsModelWrap);
-
-  const turretPivot = new THREE.Group();
-  turretPivot.position.set(0, 0, 0);
-  abramsRoot.add(turretPivot);
-  const turretParts = [];
-  abramsRoot.traverse((c) => {
-    if (c.isMesh && /Turret|Gun|Barrel|M2|M240|CROWS|Loader|Commander|Smoke|Antenna|Basket|Mantlet|Optic|CITV|Hatch/i.test(c.name)) {
-      turretParts.push(c);
-    }
-  });
-  for (const tp of turretParts) turretPivot.attach(tp);
-
-  const tankX = -4.2, tankZ = 0.6;
-  abramsPivot.position.set(tankX, getTerrainHeight(tankX, tankZ) + 0.02, tankZ);
-  abramsPivot.rotation.y = 1.28;
-  const nT = getTerrainNormal(tankX, tankZ);
-  abramsPivot.quaternion.premultiply(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), nT));
-  scene.add(abramsPivot);
-  addContact(tankX, tankZ, 1.28, 2.7, 4.6);
-  // Compute exact 120mm barrel tip from Abrams geometry in turretPivot local space
-  abramsPivot.updateMatrixWorld(true);
-  const abramsBox = new THREE.Box3().setFromObject(abramsRoot);
-  const invTurret = turretPivot.matrixWorld.clone().invert();
-  const maxLocalZ = (() => {
-    let bestZ = 6.65;
-    abramsRoot.traverse((c) => {
-      if (!c.isMesh || !c.geometry) return;
-      c.geometry.computeBoundingBox();
-      const bb = c.geometry.boundingBox;
-      if (!bb) return;
-      const corners = [
-        new THREE.Vector3(bb.min.x, bb.min.y, bb.max.z),
-        new THREE.Vector3(bb.max.x, bb.max.y, bb.max.z),
-        new THREE.Vector3(bb.min.x, bb.min.y, bb.min.z),
-        new THREE.Vector3(bb.max.x, bb.max.y, bb.min.z),
-      ];
-      for (const pt of corners) {
-        pt.applyMatrix4(c.matrixWorld).applyMatrix4(invTurret);
-        if (pt.y > 1.7 && pt.y < 2.8 && Math.abs(pt.x) < 0.8 && pt.z > bestZ) bestZ = pt.z;
-      }
-    });
-    return bestZ;
-  })();
-  abramsRig = {
-    pivot: abramsPivot, chassis: tankChassis, turret: turretPivot,
-    baseYaw: 0.24, recoil: 0, pitchImpulse: 0, rollImpulse: 0,
-    muzzleLocal: new THREE.Vector3(0, 2.34, Math.max(8.15, maxLocalZ + 0.15)),
-  };
-  turretPivot.rotation.y = abramsRig.baseYaw;
-
+  const abramsRoot=abramsGltf.scene;
+  calibrateVehicleMaterials(abramsRoot);
+  const abramsPivot=new THREE.Group(),tankChassis=new THREE.Group(),abramsModelWrap=new THREE.Group();
+  abramsPivot.add(tankChassis);tankChassis.add(abramsModelWrap);abramsModelWrap.add(abramsRoot);
+  // Measured supplied GLB spans 12.75 model units; scale down relative to 1.8 m troops.
+  abramsModelWrap.scale.setScalar(.78);
+  const {turret:turretPivot,muzzleLocal,parts}=attachAbramsTurret(abramsRoot);
+  visualStats.turretParts=parts;
+  const tankX=-5.0,tankZ=.65;
+  abramsPivot.position.set(tankX,getTerrainHeight(tankX,tankZ)+.025,tankZ);
+  abramsPivot.rotation.y=1.30;
+  abramsPivot.quaternion.premultiply(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),getTerrainNormal(tankX,tankZ)));
+  scene.add(abramsPivot);addContact(tankX,tankZ,1.30,2.1,3.8,.33);
+  const turretBase=turretPivot.position.clone();
+  abramsRig={pivot:abramsPivot,chassis:tankChassis,turret:turretPivot,baseYaw:.62,recoil:0,pitchImpulse:0,rollImpulse:0,muzzleLocal,turretBase};
+  turretPivot.rotation.y=abramsRig.baseYaw;
   // Cougar MRAP Recon Vehicle positioned in support along the southern lane
   const mrap = mrapGltf.scene;
-  recalibrateMilitaryVehicleMaterials(mrap, 0xd6d0c4);
+  calibrateVehicleMaterials(mrap);
   mrap.scale.setScalar(1.04);
-  const mrapX = 0.8, mrapZ = 10.6;
+  const mrapX = -0.5, mrapZ = 12.4;
   mrap.position.set(mrapX, getTerrainHeight(mrapX, mrapZ) + 0.03, mrapZ);
   mrap.rotation.y = 0.22;
   scene.add(mrap);
@@ -1327,14 +922,12 @@ async function init() {
     }
   });
 
-  const squadConfigs = [
-    // 4 modern NATO soldiers cleanly grounded behind burlap sandbags (ZERO clipping, natural combat stances!)
-    { x: 1.9, z: 4.1, yaw: 2.38, role: 'pointman',  anim: 'walk', speed: 0.55, crouch: false, pathA: [1.5, 4.5], pathB: [2.3, 3.8] },
-    { x: 3.3, z: 3.8, yaw: 2.52, role: 'rifleman',  anim: 'walk', speed: 0.0,  crouch: false, timePose: 0.18 },
-    { x: 4.7, z: 3.6, yaw: 2.62, role: 'grenadier', anim: 'walk', speed: 0.0,  crouch: false, timePose: 0.42 },
-    { x: 5.55, z: 3.35, yaw: 2.68, role: 'support',   anim: 'walk', speed: 0.0,  crouch: false, timePose: 0.70 },
+  const squadConfigs=[
+    {x:1.55,z:4.7,yaw:2.40,role:'pointman',anim:'walk',speed:.60,pathA:[1.2,5.1],pathB:[2.0,4.4]},
+    {x:3.1,z:4.15,yaw:2.57,role:'rifleman',pose:'crouch',speed:0},
+    {x:4.55,z:3.9,yaw:2.68,role:'cover',pose:'low-cover',speed:0},
+    {x:6.1,z:3.80,yaw:2.75,role:'support',pose:'brace',speed:0},
   ];
-
   for (const sc of squadConfigs) {
     const unitRoot = new THREE.Group();
     const model = SkeletonUtils.clone(natoSoldierGltf.scene);
@@ -1370,7 +963,7 @@ async function init() {
     scene.add(unitRoot);
 
     const mixer = new THREE.AnimationMixer(model);
-    const clip = natoSoldierGltf.animations.find(a => a.name.toLowerCase().includes(sc.anim)) || natoSoldierGltf.animations[0];
+    const clip = sc.speed>0 ? (natoSoldierGltf.animations.find(a => a.name.toLowerCase().includes(sc.anim)) || natoSoldierGltf.animations[0]) : null;
     if (clip) {
       const action = mixer.clipAction(clip);
       action.play();
@@ -1396,11 +989,12 @@ async function init() {
     mixers.push(mixer);
     const unit = {
       root: unitRoot, model, cfg: sc, weapon: m4, bones, handAttached: Boolean(hand), contact,
-      hipsBaseY: bones.Hips ? bones.Hips.position.y : 97,
+      restPose: captureRestPose(bones),
       phase: random() * Math.PI * 2,
       tMove: 0.35,
       dirMove: 1,
     };
+    if(sc.pose)applyCoverPose(unit,sc.pose,0);
     applyRifleGripPose(unit, 0);
     squadUnits.push(unit);
   }
@@ -1427,8 +1021,10 @@ async function init() {
   const placeProp = (src, x, z, rotY, scale = 1.0, tintHex = null) => {
     const c = src.clone(true);
     c.scale.setScalar(scale);
-    c.position.set(x, getTerrainHeight(x, z) - 0.02, z);
     c.rotation.y = rotY;
+    c.updateMatrixWorld(true);
+    const propBounds=new THREE.Box3().setFromObject(c);
+    c.position.set(x, getTerrainHeight(x, z) - propBounds.min.y - 0.025, z);
     if (tintHex) weatherBuildingClone(c, tintHex, 0.88, 0.34);
     else enableShadows(c, true, true, 0.35);
     scene.add(c);
@@ -1450,10 +1046,10 @@ async function init() {
   placeProp(barrelGltf.scene, -7.8, -4.1, 0.4, 1.0, 0x3e4439);
 
   // Scattered CoH3-style grey/white brick & stone debris, rubble piles & charred timbers
-  const rubbleGeo = new THREE.DodecahedronGeometry(0.24, 0);
-  const rubbleMatLight = new THREE.MeshStandardMaterial({ color: 0x9b958b, roughness: 0.95, envMapIntensity: 0.25 });
-  const rubbleMatDark  = new THREE.MeshStandardMaterial({ color: 0x5c564e, roughness: 0.96, envMapIntensity: 0.25 });
-  const rubbleCenters = [[8.4, -5.8, 4.2, 36], [10.6, -7.4, 3.5, 28], [6.8, -3.8, 2.8, 20], [-6.8, -4.8, 2.4, 14]];
+  const rubbleGeo = new THREE.BoxGeometry(.37,.19,.22);
+  const rubbleMatLight = new THREE.MeshStandardMaterial({ color: 0x977965, map:brickD, roughness: 0.95, envMapIntensity: 0.25 });
+  const rubbleMatDark  = new THREE.MeshStandardMaterial({ color: 0x736d5e, map:stoneD, roughness: 0.96, envMapIntensity: 0.25 });
+  const rubbleCenters = [[10.6,-6.2,3.9,72],[13.2,-6.9,3.0,60],[8.2,-4.8,2.8,30],[-10.4,2.9,1.6,12]];
   const rubbleMatrices = [[], []];
   const rubbleTransform = new THREE.Object3D();
   for (const [cx, cz, rad, count] of rubbleCenters) {
@@ -1461,8 +1057,9 @@ async function init() {
       const a = hash2(cx + i * 1.7, cz - i * 2.3) * Math.PI * 2;
       const d = Math.sqrt(hash2(i * 3.1, cx)) * rad;
       const rx = cx + Math.cos(a) * d, rz = cz + Math.sin(a) * d;
-      const sx = 0.45 + hash2(rx, rz) * 1.15;
-      rubbleTransform.scale.set(sx, sx * 0.45, sx * 0.85);
+      if(inBuilding(rx,rz,-.15))continue;
+      const sx = 0.44 + hash2(rx, rz) * 1.55;
+      rubbleTransform.scale.set(sx, sx * .65, sx * .90);
       rubbleTransform.position.set(rx, getTerrainHeight(rx, rz) + 0.05, rz);
       rubbleTransform.rotation.set(hash2(i, 1) * 3, hash2(i, 2) * 3, hash2(i, 3) * 3);
       rubbleTransform.updateMatrix();
@@ -1491,196 +1088,51 @@ async function init() {
 
   // Flickering warm fire light at the NE burning wreck / barricade
   burningPos.y = getTerrainHeight(burningPos.x, burningPos.z) + 0.2;
-  burningLight = new THREE.PointLight(0xff8c2b, 12, 18, 1.5);
+  burningLight = new THREE.PointLight(0xff8c2b, 4.8, 12, 1.5);
   burningLight.position.set(burningPos.x, burningPos.y + 1.4, burningPos.z);
   scene.add(burningLight);
 
   // --------------------------------------------------------------------------
-  // F. PHOTOGRAMMETRY EUROPEAN BROADLEAF WOODLAND & DELIBERATE HEDGEROWS
-  // --------------------------------------------------------------------------
-  function prepareFoliageMaterials(root, tintHex, alphaTestVal = 0.42) {
-    const tint = new THREE.Color(tintHex);
-    root.traverse((c) => {
-      if (!c.isMesh || !c.material) return;
-      const mats = Array.isArray(c.material) ? c.material : [c.material];
-      const fixed = mats.map((orig) => {
-        const m = orig.clone();
-        const isLeaf = /leaf|leaves|twig|foliage|shrub|bush/i.test((m.name || '') + ' ' + (c.name || '')) || m.transparent || m.alphaMap;
-        m.roughness = 0.88;
-        m.metalness = 0.0;
-        m.envMapIntensity = 0.28;
-        if (isLeaf) {
-          m.transparent = false;
-          m.alphaTest = alphaTestVal;
-          m.depthWrite = true;
-          m.side = THREE.DoubleSide;
-          if (m.color) m.color.multiply(tint);
-        }
-        if (m.map) m.map.anisotropy = Math.min(quality.anisotropy, renderer.capabilities.getMaxAnisotropy());
-        m.needsUpdate = true;
-        return m;
-      });
-      c.material = Array.isArray(c.material) ? fixed : fixed[0];
-    });
-  }
-
-  function instanceTemplateNode(templateNode, transforms, colorPalette = null, castShadow = true) {
-    if (!templateNode || transforms.length === 0) return;
-    templateNode.updateMatrixWorld(true);
-    const invRoot = templateNode.matrixWorld.clone().invert();
-    const meshes = [];
-    templateNode.traverse((c) => {
-      if (c.isMesh && c.geometry) {
-        const localMat = invRoot.clone().multiply(c.matrixWorld);
-        meshes.push({ geometry: c.geometry, material: c.material, localMat });
-      }
-    });
-    const combined = new THREE.Matrix4();
-    for (const part of meshes) {
-      const inst = new THREE.InstancedMesh(part.geometry, part.material, transforms.length);
-      for (let i = 0; i < transforms.length; i++) {
-        combined.copy(transforms[i]).multiply(part.localMat);
-        inst.setMatrixAt(i, combined);
-        if (colorPalette) inst.setColorAt(i, colorPalette[i % colorPalette.length]);
-      }
-      inst.instanceMatrix.needsUpdate = true;
-      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-      inst.castShadow = castShadow;
-      inst.receiveShadow = true;
-      inst.computeBoundingSphere();
-      scene.add(inst);
-    }
-  }
-
-  // 1. GPU-instanced Poly Haven broadleaf trees (searsia_lucida_a & b — warm European late-summer olive/forest foliage!)
-  prepareFoliageMaterials(treeGltf.scene, 0x99a66e, 0.38);
-  const treeVariantA = treeGltf.scene.getObjectByName('searsia_lucida_a_LOD0') || treeGltf.scene.children[0];
-  const treeVariantB = treeGltf.scene.getObjectByName('searsia_lucida_b_LOD0') || treeVariantA;
-  const boxA = new THREE.Box3().setFromObject(treeVariantA);
-  const boxB = new THREE.Box3().setFromObject(treeVariantB);
-  const hA = Math.max(0.1, boxA.max.y - boxA.min.y);
-  const hB = Math.max(0.1, boxB.max.y - boxB.min.y);
-
-  // Deliberate European woodland groves framing the village perimeter & field edges
-  const woodlandPlacements = [
-    // Near village perimeter & road approaches
-    [-19.5, -3.0, 9.8], [19.5, -2.5, 10.2], [-12.5, 19.2, 10.5], [13.5, 18.8, 9.6],
-    // NW & N woodland ridge
-    [-24.5, -10.5, 11.2], [-27.0, -17.5, 12.4], [-21.5, -22.0, 11.8], [-14.0, -20.5, 11.0],
-    [-9.5, -26.0, 12.8], [-1.5, -22.5, 11.6], [4.5, -26.5, 12.5], [13.5, -22.0, 11.4],
-    [19.5, -20.0, 12.2], [25.5, -15.0, 11.8], [-30.0, -20.5, 13.0], [-16.5, -28.5, 13.2],
-    [10.0, -29.5, 13.0], [22.0, -27.5, 12.8],
-    // E & SE hedgerow woodland
-    [24.0, -7.2, 10.8], [26.0, 2.2, 11.0], [24.5, 10.5, 11.5], [29.0, 16.5, 12.4],
-    [30.5, -1.5, 12.2], [31.0, -11.5, 12.0], [18.5, 24.5, 11.8], [27.5, 23.5, 12.6],
-    // W & SW farmland tree line
-    [-25.0, 3.2, 10.4], [-24.5, 11.5, 11.2], [-29.0, 18.5, 12.2], [-31.5, -3.5, 11.8],
-    [-32.0, 8.2, 11.5], [-18.5, 24.0, 11.8], [-8.5, 25.5, 11.4], [2.5, 26.0, 11.6],
-    [-26.5, 25.5, 12.8],
-  ];
-  const treeLimit = qualityKey === 'mobile' ? 18 : woodlandPlacements.length;
-  const transformsA = [], transformsB = [];
-  const treeDummy = new THREE.Object3D();
-  for (let i = 0; i < treeLimit; i++) {
-    const [tx, tz, targetH] = woodlandPlacements[i];
-    const useA = i % 2 === 0;
-    const sc = targetH / (useA ? hA : hB);
-    const minY = useA ? boxA.min.y : boxB.min.y;
-    treeDummy.position.set(tx, getTerrainHeight(tx, tz) - minY * sc - 0.16, tz);
-    treeDummy.rotation.set(
-      (hash2(tx, tz) - 0.5) * 0.06,
-      hash2(tz * 1.3, tx * 0.9) * Math.PI * 2,
-      (hash2(tz, tx) - 0.5) * 0.06
-    );
-    treeDummy.scale.set(sc * (0.92 + hash2(i, 2) * 0.18), sc, sc * (0.92 + hash2(i, 5) * 0.18));
-    treeDummy.updateMatrix();
-    (useA ? transformsA : transformsB).push(treeDummy.matrix.clone());
-  }
-  const treePalette = [0x9eaa74, 0x8f9e66, 0xa8a46e, 0x82945e].map(c => new THREE.Color(c));
-  instanceTemplateNode(treeVariantA, transformsA, treePalette, qualityKey !== 'mobile');
-  instanceTemplateNode(treeVariantB, transformsB, treePalette, qualityKey !== 'mobile');
-
-  // 2. Deliberate European hedgerows & woodland undergrowth using Poly Haven ph_shrub_02.glb (4 realistic bush variants)
-  prepareFoliageMaterials(shrubGltf.scene, 0x7d8a62, 0.42);
-  const shrubVariants = ['shrub_02_a', 'shrub_02_b', 'shrub_02_c', 'shrub_02_d']
-    .map(n => shrubGltf.scene.getObjectByName(n))
-    .filter(Boolean);
-  if (shrubVariants.length === 0) shrubVariants.push(shrubGltf.scene);
-  const shrubBoxes = shrubVariants.map(v => new THREE.Box3().setFromObject(v));
-  const shrubHeights = shrubBoxes.map(b => Math.max(0.1, b.max.y - b.min.y));
-  const shrubBuckets = shrubVariants.map(() => []);
-
-  function addHedgerowStrip(x1, z1, x2, z2, spacing = 2.6, targetH = 1.65) {
-    const len = Math.hypot(x2 - x1, z2 - z1);
-    const steps = Math.max(2, Math.round(len / spacing));
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      const hx = THREE.MathUtils.lerp(x1, x2, t) + (hash2(i * 3.7, x1) - 0.5) * 0.35;
-      const hz = THREE.MathUtils.lerp(z1, z2, t) + (hash2(z1, i * 2.9) - 0.5) * 0.35;
-      const vIdx = Math.floor(hash2(hx * 2.1, hz * 1.7) * shrubVariants.length) % shrubVariants.length;
-      const sc = (targetH / shrubHeights[vIdx]) * (0.85 + hash2(hx, hz) * 0.38);
-      treeDummy.position.set(hx, getTerrainHeight(hx, hz) - shrubBoxes[vIdx].min.y * sc - 0.08, hz);
-      treeDummy.rotation.set(0, hash2(hz, hx) * Math.PI * 2, 0);
-      treeDummy.scale.set(sc * 1.25, sc * 0.92, sc * 1.25);
-      treeDummy.updateMatrix();
-      shrubBuckets[vIdx].push(treeDummy.matrix.clone());
-    }
-  }
-  // Deliberate farm hedgerows along the 4 road approaches & woodland edges (NEVER in streets or courtyards)
-  addHedgerowStrip(-31, -6.2, -18.0, -6.2, 2.6, 1.85);
-  addHedgerowStrip(-31,  6.2, -18.0,  6.2, 2.6, 1.85);
-  addHedgerowStrip(16.5, -6.2, 31.0, -6.2, 2.6, 1.85);
-  addHedgerowStrip(16.5,  6.4, 31.0,  6.4, 2.6, 1.85);
-  addHedgerowStrip(-6.2, 16.5, -6.2, 31.0, 2.8, 1.80);
-  addHedgerowStrip( 6.2, 14.0,  6.2, 31.0, 2.8, 1.80);
-  addHedgerowStrip(-6.2, -17.5, -6.2, -31.0, 2.8, 1.90);
-  addHedgerowStrip( 7.2, -17.5,  7.2, -31.0, 2.8, 1.90);
-  // Subtle garden shrubs tucked neatly along stone walls
-  addHedgerowStrip(-16.0, -5.6, -12.5, -5.6, 2.2, 1.15);
-  addHedgerowStrip(14.5, -6.6, 19.5, -6.6, 2.4, 1.25);
-
-  const shrubPalette = [0x78845c, 0x6b7752, 0x85865e, 0x616e4b].map(c => new THREE.Color(c));
-  for (let vIdx = 0; vIdx < shrubVariants.length; vIdx++) {
-    instanceTemplateNode(shrubVariants[vIdx], shrubBuckets[vIdx], shrubPalette, true);
-  }
-
-  // Mossy boulders, fallen trunk, stumps & woodland ferns strictly off-road at ditches/woodland edge
-  for (const [rx, rz, sc] of [[-16.5, -7.2, 0.65], [16.8, -7.2, 0.68], [12.5, 8.6, 0.65], [-11.8, 8.4, 0.68]]) {
-    placeProp(rockGltf.scene, rx, rz, rx * 0.7, sc);
-  }
-  placeProp(trunkGltf.scene, -17.2, 8.6, 0.7, 1.0);
-  placeProp(stumpGltf.scene, -15.4, 7.2, 0.4, 1.05);
-  for (const [bx, bz] of [[-15.2, 5.2], [15.5, 4.8], [13.2, -5.4]]) {
-    placeProp(branchGltf.scene, bx, bz, bx * 1.2, 0.95);
-  }
-  // Muted woodland ferns tucked strictly under the perimeter broadleaf canopy (never in the village square!)
-  prepareFoliageMaterials(fernGltf.scene, 0x5c6b45, 0.42);
-  for (let i = 0; i < 10; i++) {
-    const [tx, tz] = woodlandPlacements[i % 12];
-    const fx = tx + (hash2(i, 3.1) - 0.5) * 3.2;
-    const fz = tz + (hash2(3.1, i) - 0.5) * 3.2;
-    if (getRoadDistance(fx, fz) < 5.5) continue;
-    const fg = placeProp(fernGltf.scene, fx, fz, hash2(i, 9) * Math.PI * 2, 0.75 + hash2(i, 4) * 0.35);
-    fg.traverse(c => { if (c.isMesh) c.castShadow = false; });
-  }
-
-  // Count total rendered triangles
-  scene.traverse((c) => {
-    if (c.isMesh && c.geometry) {
-      const g = c.geometry;
-      totalTriangles += (g.index ? g.index.count / 3 : (g.attributes.position ? g.attributes.position.count / 3 : 0)) * (c.isInstancedMesh ? c.count : 1);
-    }
+  // F. Original woodland: accurate trunk/branch dimensions, dense leaf cards.
+  Object.assign(visualStats,buildWoodland(scene,{oak:oakGltf.scene,barkD,barkN,qualityKey,seed}));
+  // Use real scan shrubs only at their actual ~1–2m height, and center variant bounds.
+  const variantNames=['shrub_02_a','shrub_02_b','shrub_02_c','shrub_02_d'];
+  const hedgeSites=[[-24,-6.4],[-22,-6.4],[-20,-6.4],[-18,-6.4],[19.4,-6.3],[21.5,-6.4],[23.6,-6.4],[25.7,-6.4],[-20.8,17.1],[-18.7,17.0],[-16.4,17.1],[12.9,17.7],[15.1,18],[17.4,17.8],[19.6,17.9],[-8,-24.5],[-10.1,-24.5]];
+  hedgeSites.slice(0,qualityKey==='mobile'?9:hedgeSites.length).forEach(([x,z],i)=>{
+    const source=shrinkGltf.scene.getObjectByName(variantNames[i%4]);if(!source||inBuilding(x,z,.35))return;
+    const clone=source.clone(true),wrap=new THREE.Group();wrap.add(clone);wrap.updateMatrixWorld(true);
+    const box=new THREE.Box3().setFromObject(wrap);const center=box.getCenter(new THREE.Vector3());
+    clone.position.sub(new THREE.Vector3(center.x,box.min.y,center.z));
+    const scale=(.85+hash2(i,7)*.4)/Math.max(.15,box.max.y-box.min.y);
+    wrap.scale.setScalar(scale);wrap.position.set(x,getTerrainHeight(x,z)-.06,z);wrap.rotation.y=hash2(i,3)*Math.PI*2;
+    clone.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=true;}});
+    scene.add(wrap);
   });
-
-  // Pre-seed warm dusty smoke atmosphere + initial crater so frame 1 looks alive like CoH3!
-  vfx.spawnExplosion(new THREE.Vector3(8.2, getTerrainHeight(8.2, -5.2), -5.2), 1.1, true);
-  for (let i = 0; i < 12; i++) {
-    vfx.spawnSprite(vfxSmoke,
-      new THREE.Vector3(5.5 + (random() - 0.5) * 9.0, 1.2 + random() * 2.8, -4.2 + (random() - 0.5) * 6.5),
-      new THREE.Vector3(0.95, 0.35 + random() * 0.3, -0.35),
-      4.2, 10.8, 9.5 + random() * 3.0, i % 2 === 0 ? 0xd2c9ba : 0xb8afa0, 0.40, false, 0.99, 0.10, 0);
+  const rockVariants=rockGltf.scene.children.filter(c=>c.name.includes('rock'));
+  [[-21,-16,.70],[18,-8,.55],[24,15,.62],[-25,15,.68]].forEach(([x,z,sc],i)=>{
+    if(inBuilding(x,z,.6)||!rockVariants.length)return;
+    const model=rockVariants[i%rockVariants.length].clone(true),wrap=new THREE.Group();wrap.add(model);wrap.updateMatrixWorld(true);
+    const box=new THREE.Box3().setFromObject(wrap),center=box.getCenter(new THREE.Vector3());
+    model.position.sub(new THREE.Vector3(center.x,box.min.y,center.z));wrap.scale.setScalar(sc);wrap.position.set(x,terrainHeight(x,z)-.025,z);wrap.rotation.y=x*.7;enableShadows(wrap,false,true,.4);scene.add(wrap);
+  });
+  // Irrigation-side farm rows: low, staggered plants; leave access tracks.
+  const cropGeo=makeGrassGeometry(seed+31,6);
+  const cropMat=new THREE.MeshStandardMaterial({vertexColors:true,color:0xd9d3a2,side:THREE.DoubleSide,roughness:1,emissive:0x30391d,emissiveIntensity:.12,envMapIntensity:.3});
+  const cropTransforms=[],cropDummy=new THREE.Object3D();
+  for(let x=28;x<52;x+=qualityKey==='mobile'?2.4:1.25)for(let z=25;z<54;z+=qualityKey==='mobile'?1.9:1.05){
+    const px=x+(hash2(x,z)-.5)*.24,pz=z+(hash2(z,x)-.5)*.24;
+    if(fieldMask(px,pz)<.6)continue;
+    cropDummy.position.set(px,getTerrainHeight(px,pz),pz);cropDummy.rotation.set(0,hash2(px,pz)*Math.PI,0);cropDummy.scale.setScalar(.75+hash2(z,x)*.65);cropDummy.updateMatrix();cropTransforms.push(cropDummy.matrix.clone());
   }
+  const cropBatch=new THREE.InstancedMesh(cropGeo,cropMat,cropTransforms.length);cropTransforms.forEach((m,i)=>cropBatch.setMatrixAt(i,m));cropBatch.instanceMatrix.needsUpdate=true;cropBatch.receiveShadow=true;scene.add(cropBatch);
 
+  recalculateSceneTriangles();
+  // Persistent smoke already rising from damaged facade when the scene opens.
+  for(let i=0;i<9;i++){
+    const p=new THREE.Vector3(9.4+i*.44+(random()-.5)*.4,1.1+i*.66,-6.5-i*.10);
+    vfx.spawnSprite(vfxSmoke,p,new THREE.Vector3(.82,.66,-.28),1.0+i*.26,4.2+i*.20,6.5+random()*3,0x78736a,.35,false,.99,.14,0);
+  }
+  vfx.spawnExplosion(new THREE.Vector3(8.0,getTerrainHeight(8,-5.2),-5.2),.72,true);
   updateStatsLabel();
   setProgress(100, 'Ready');
   setTimeout(() => loaderEl.classList.add('done'), 180);
@@ -1693,12 +1145,32 @@ async function init() {
 // ============================================================================
 // 11. COMBAT SCRIPT & ANIMATION LOOP
 // ============================================================================
+function recalculateSceneTriangles(){
+  totalTriangles=0;
+  scene.traverse(c=>{
+    if(c.isMesh&&c.geometry){
+      const g=c.geometry;totalTriangles+=(g.index?g.index.count/3:g.attributes.position.count/3)*(c.isInstancedMesh?c.count:1);
+    }
+  });
+}
+function triggerVillageDamage(){
+  if(!ready||!villageMats||!vfx)return false;
+  const building=damageVillageBuilding(scene,villageRoots,'east-cottage',villageMats);
+  if(!building)return false;
+  // A scripted presentation-only collapse, not a change to battle simulation.
+  const x=building.position.x,z=building.position.z+2.7;
+  vfx.spawnExplosion(new THREE.Vector3(x,terrainHeight(x,z),z),1.0,true);
+  visualStats.ruinedBuildings=villageRoots.filter(r=>r.userData.ruined).length;
+  recalculateSceneTriangles();renderer.shadowMap.needsUpdate=true;updateStatsLabel();
+  document.getElementById('btn-damage').disabled=true;
+  return true;
+}
 function fireTankMainGun() {
   if (!abramsRig || !vfx) return;
   const muzzleWorld = abramsRig.muzzleLocal.clone();
   abramsRig.turret.localToWorld(muzzleWorld);
   const dir = new THREE.Vector3(0, 0, 1).applyQuaternion(abramsRig.turret.getWorldQuaternion(new THREE.Quaternion())).normalize();
-  const target = new THREE.Vector3(8.2 + (random() - 0.5) * 2.4, getTerrainHeight(8.2, -5.2) + 0.4, -5.2 + (random() - 0.5) * 2.2);
+  const target = muzzleWorld.clone().addScaledVector(dir, 13.5); target.y = getTerrainHeight(target.x,target.z)+.45;
   vfx.spawnMuzzleBlast(muzzleWorld, dir, true);
   vfx.spawnTracer(muzzleWorld, target, true);
   abramsRig.recoil = 0.32;
@@ -1710,11 +1182,10 @@ function fireTankMainGun() {
 function fireSquadBurst() {
   if (!vfx || squadUnits.length === 0) return;
   const u = squadUnits[Math.floor(random() * squadUnits.length)];
-  const origin = u.weapon.getWorldPosition(new THREE.Vector3());
-  const target = new THREE.Vector3(9.4 + (random() - 0.5) * 4.5, 1.0 + random() * 1.4, -6.2 + (random() - 0.5) * 3.5);
-  const dir = new THREE.Vector3().subVectors(target, origin).normalize();
-  vfx.spawnMuzzleBlast(origin.clone().addScaledVector(dir, 0.55), dir, false);
-  vfx.spawnTracer(origin.clone().addScaledVector(dir, 0.6), target, false);
+  const {origin,direction}=weaponMuzzle(u.weapon);
+  const target=origin.clone().addScaledVector(direction,18);
+  vfx.spawnMuzzleBlast(origin,direction,false);
+  vfx.spawnTracer(origin,target,false);
   audio.playRifle();
 }
 
@@ -1837,7 +1308,8 @@ function advanceDemo(dt) {
       abramsRig.chassis.rotation.x = abramsRig.pitchImpulse + Math.sin(elapsed * 2.1) * 0.0025;
       abramsRig.chassis.rotation.z = abramsRig.rollImpulse + Math.cos(elapsed * 1.7) * 0.002;
       abramsRig.turret.rotation.y = abramsRig.baseYaw + Math.sin(elapsed * 0.42) * 0.08;
-      abramsRig.turret.position.z = -abramsRig.recoil * 0.25;
+      abramsRig.turret.position.copy(abramsRig.turretBase);
+      abramsRig.turret.position.z -= abramsRig.recoil * .18;
     }
 
     // Pointman advances between cover positions; stationary cover team breathes/scans
@@ -1857,12 +1329,13 @@ function advanceDemo(dt) {
       } else {
         u.root.rotation.y = u.cfg.yaw + Math.sin(elapsed * 0.75 + u.phase) * 0.09;
       }
+      if(u.cfg.pose)applyCoverPose(u,u.cfg.pose,elapsed*1.9+u.phase);
       applyRifleGripPose(u, elapsed);
       projectContactShadow(u.contact, u.root.position.x, u.root.position.z, u.root.rotation.y, getTerrainHeight);
     }
 
     // Flickering fire light & billowing sunlit dusty smoke
-    if (burningLight) burningLight.intensity = 10.5 + Math.sin(elapsed * 19) * 2.8 + Math.cos(elapsed * 31) * 1.8;
+    if (burningLight) burningLight.intensity = 4.5 + Math.sin(elapsed * 19) * 1.2 + Math.cos(elapsed * 31) * .8;
     vfx.spawnAmbientFireAndSmoke(burningPos, dt);
     vfx.spawnDriftingDustHaze(new THREE.Vector3(3.5, 0.8, -3.5), dt);
 
@@ -1905,6 +1378,7 @@ function animate(now = performance.now()) {
 
 // UI Events
 document.querySelectorAll('.cam-btn').forEach(btn => btn.addEventListener('click', () => setCamera(btn.dataset.cam)));
+document.getElementById('btn-damage').addEventListener('click',()=>triggerVillageDamage());
 document.getElementById('btn-salvo').addEventListener('click', () => {
   fireTankMainGun();
   setTimeout(fireSquadBurst, 120);
@@ -1929,8 +1403,10 @@ window.addEventListener('resize', () => {
 // QA Hook for automated Playwright verification
 window.__DEMO__ = {
   get ready() { return ready; },
+  ...(params.get("qa")==="1" ? { getSceneForTest:()=>({scene,vfxScene,camera,qualityKey}) } : {}),
   setCamera: (name) => setCamera(name, true),
   triggerSalvo: () => { fireTankMainGun(); fireSquadBurst(); },
+  triggerDestruction:()=>triggerVillageDamage(),
   spawnExplosionNow: () => vfx && vfx.spawnExplosion(new THREE.Vector3(7.6, getTerrainHeight(7.6, -4.6), -4.6), 1.15, true),
   setPaused: (v) => {
     qaPaused = !!v; previousNow = performance.now(); fpsFrames = 0; fpsTime = 0;
@@ -1944,14 +1420,20 @@ window.__DEMO__ = {
     renderer.shadowMap.needsUpdate = true;
     renderFrame();
   },
+  getVisualDiagnostics: () => {
+    if(!ready)return null;
+    const muzzle=abramsRig.turret.localToWorld(abramsRig.muzzleLocal.clone());
+    return {muzzle:muzzle.toArray(),turretParts:visualStats.turretParts,poses:squadUnits.map(u=>({type:u.cfg.pose||"moving",hips:u.bones.Hips?.getWorldPosition(new THREE.Vector3()).toArray()}))};
+  },
   getStats: () => {
     const buffer = renderer.getDrawingBufferSize(new THREE.Vector2());
     return { fps: currentFps, frameMs, triangles: Math.round(totalTriangles), squadCount: squadUnits.length,
       profile: qualityKey, seed, pixelRatio, drawingWidth: buffer.x, drawingHeight: buffer.y, shadowSize,
       ao: useAO, bloom: useBloom, packedArm: quality.arm, renderCalls, renderTriangles,
       particles: vfx?.particles.length ?? 0, particleLimit: quality.particleLimit,
+      debris:vfx?.debris.length??0,debrisLimit:vfx?.debrisLimit??0,
       pooledLights: quality.lights, handAttached: squadUnits.filter(u => u.handAttached).length,
-      textureCount: renderer.info.memory.textures };
+      textureCount: renderer.info.memory.textures, ...visualStats, muzzleLocal:abramsRig?.muzzleLocal.toArray(), poses:squadUnits.map(u=>u.cfg.pose||"moving") };
   },
 };
 

@@ -126,3 +126,5 @@ canvas { display: block; width: 100%; height: 100%; }
   #hud-bottom { bottom:max(10px, env(safe-area-inset-bottom)); width:max-content; max-width:96vw; gap:5px; }
   .cam-btn, .act-btn { padding:8px 9px; font-size:10px; }
 }
+
+#btn-damage:disabled { opacity: .46; cursor: default; }
