@@ -1,0 +1,163 @@
+* { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; user-select: none; }
+html, body {
+  width: 100%; height: 100%; overflow: hidden;
+  background: #232824;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color: #e8e4da;
+}
+#viewport {
+  position: fixed; inset: 0; width: 100%; height: 100%;
+  touch-action: none; cursor: grab;
+}
+#viewport:active { cursor: grabbing; }
+
+/* Top Command Bar */
+#top-hud {
+  position: fixed; top: 8px; left: 8px; right: 8px;
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  pointer-events: none; z-index: 20;
+  flex-wrap: nowrap;
+}
+.hud-panel {
+  background: rgba(24, 27, 24, 0.86);
+  border: 1px solid rgba(186, 168, 132, 0.28);
+  border-radius: 6px;
+  padding: 5px 8px;
+  pointer-events: auto;
+  backdrop-filter: blur(6px);
+  display: flex; align-items: center; gap: 6px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+#title-block { display: flex; align-items: center; gap: 7px; }
+.brand-dot {
+  width: 8px; height: 8px; border-radius: 2px;
+  background: #d4953a; flex-shrink: 0;
+}
+.brand-name {
+  font-size: 11px; font-weight: 800; letter-spacing: 0.08em;
+  color: #e8e4da; white-space: nowrap;
+}
+#territory-wrap {
+  display: flex; align-items: center; gap: 5px;
+}
+.score-blue { font-size: 11px; font-weight: 700; color: #527eb3; min-width: 14px; text-align: right; }
+.score-red { font-size: 11px; font-weight: 700; color: #e06a5f; min-width: 14px; text-align: left; }
+#frontline-bar {
+  width: 72px; height: 7px; border-radius: 3px;
+  background: #42443e; overflow: hidden; display: flex;
+  border: 1px solid rgba(255,255,255,0.12);
+}
+#bar-blue { background: #3f6da3; height: 100%; transition: width 0.35s; }
+#bar-red { background: #c2483e; height: 100%; margin-left: auto; transition: width 0.35s; }
+
+#clock-label {
+  font-size: 11px; font-variant-numeric: tabular-nums;
+  color: #cfc8b8; font-weight: 600; white-space: nowrap;
+}
+
+.mini-btn {
+  background: rgba(46, 50, 44, 0.9);
+  border: 1px solid rgba(186, 168, 132, 0.25);
+  color: #dcd6c8; font-size: 10px; font-weight: 700;
+  padding: 4px 6px; border-radius: 4px; cursor: pointer;
+  white-space: nowrap; letter-spacing: 0.03em;
+}
+.mini-btn:hover { background: rgba(66, 70, 62, 0.95); }
+.mini-btn.active {
+  background: #d4953a; color: #1a1b18; border-color: #ebb25c;
+}
+
+/* Right-Side Camera Rail */
+#cam-rail {
+  position: fixed; right: 8px; top: 50%; transform: translateY(-50%);
+  display: flex; flex-direction: column; gap: 5px; z-index: 20;
+}
+.cam-btn {
+  width: 38px; height: 34px;
+  background: rgba(24, 27, 24, 0.86);
+  border: 1px solid rgba(186, 168, 132, 0.3);
+  border-radius: 6px; color: #e8e4da;
+  font-size: 10px; font-weight: 800; letter-spacing: 0.02em;
+  cursor: pointer; display: flex; align-items: center; justify-content: center;
+  backdrop-filter: blur(5px);
+}
+.cam-btn:hover { border-color: #d4953a; color: #f0bc68; }
+
+/* Live Radio Ticker */
+#radio-feed {
+  position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%);
+  background: rgba(22, 25, 22, 0.82);
+  border: 1px solid rgba(212, 149, 58, 0.35);
+  border-radius: 5px; padding: 4px 10px;
+  font-size: 11px; color: #dfd8c8; white-space: nowrap;
+  max-width: calc(100vw - 24px); overflow: hidden; text-overflow: ellipsis;
+  pointer-events: none; z-index: 18;
+}
+#radio-feed .tag { color: #d4953a; font-weight: 800; margin-right: 6px; }
+
+/* Unit / Objective Inspector Pill */
+#inspector {
+  position: fixed; left: 10px; bottom: 96px;
+  background: rgba(22, 25, 22, 0.92);
+  border: 1px solid rgba(212, 149, 58, 0.55);
+  border-radius: 7px; padding: 8px 10px;
+  min-width: 210px; max-width: 260px; z-index: 22;
+  display: none; box-shadow: 0 4px 16px rgba(0,0,0,0.45);
+}
+#inspector.visible { display: block; }
+.insp-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px; }
+.insp-title { font-size: 12px; font-weight: 800; color: #f2ece0; }
+.insp-close { background: none; border: none; color: #a8a293; font-size: 14px; cursor: pointer; padding: 0 4px; }
+.insp-row { display: flex; justify-content: space-between; font-size: 11px; color: #c7c0b0; margin-top: 3px; }
+.insp-state { color: #e6a94c; font-weight: 700; }
+.insp-hp-bg { width: 100%; height: 5px; background: #363934; border-radius: 3px; margin-top: 5px; overflow: hidden; }
+.insp-hp-fill { height: 100%; background: #4670a6; }
+
+/* Bottom Commander Order Bar */
+#bottom-hud {
+  position: fixed; bottom: 8px; left: 8px; right: 8px;
+  display: flex; justify-content: center; pointer-events: none; z-index: 20;
+}
+#order-bar {
+  display: flex; align-items: center; gap: 4px;
+  background: rgba(22, 25, 22, 0.88);
+  border: 1px solid rgba(186, 168, 132, 0.3);
+  border-radius: 8px; padding: 5px 6px;
+  pointer-events: auto; backdrop-filter: blur(6px);
+  max-width: 100%; overflow-x: auto; scrollbar-width: none;
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.42);
+}
+#order-bar::-webkit-scrollbar { display: none; }
+.order-btn {
+  background: rgba(44, 48, 42, 0.92);
+  border: 1px solid rgba(186, 168, 132, 0.24);
+  color: #e3ddd0; font-size: 10px; font-weight: 700;
+  padding: 7px 8px; border-radius: 5px; cursor: pointer;
+  white-space: nowrap; letter-spacing: 0.03em; flex-shrink: 0;
+  transition: background 0.15s, border-color 0.15s;
+}
+.order-btn:hover { border-color: #d4953a; }
+.order-btn.active {
+  background: #d4953a; color: #191a17; border-color: #f0be6e;
+}
+.order-btn.arty.active {
+  background: #c95638; color: #fff6ee; border-color: #e67a5c;
+}
+
+/* Compact adjustments for narrow mobile portrait (390px) */
+@media (max-width: 520px) {
+  .brand-name { display: none; }
+  #frontline-bar { width: 48px; }
+  .hud-panel { padding: 4px 6px; gap: 4px; }
+  .mini-btn { padding: 4px 5px; font-size: 9px; }
+  #order-bar { gap: 3px; padding: 4px; }
+  .order-btn { padding: 6px 4.5px; font-size: 8.5px; letter-spacing: 0; }
+  .cam-btn { width: 34px; height: 30px; font-size: 9px; }
+}
+/* Compact adjustments for short landscape (844x390) */
+@media (max-height: 440px) {
+  #radio-feed { bottom: 52px; font-size: 10px; padding: 3px 8px; }
+  #inspector { bottom: 80px; padding: 6px 8px; }
+  .order-btn { padding: 5px 8px; font-size: 10px; }
+  .cam-btn { width: 34px; height: 28px; }
+}
