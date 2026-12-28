@@ -25,6 +25,31 @@ export function inBuilding(x,z,padding=0){
 export function courtyard(x,z){return BUILDINGS.some(b=>Math.abs(x-b.x)<b.w/2+1.3&&Math.abs(z-b.z)<b.d/2+1.3);}
 export function craterMask(x,z){let w=0;for(const [cx,cz,r] of CRATERS)w=Math.max(w,1-smooth(r*.5,r*1.65,Math.hypot(x-cx,z-cz)));return w;}
 export function fieldMask(x,z){return smooth(22,34,Math.hypot(x,z))*(1-smooth(5,11,roadDist(x,z))*.30)*(x>10&&z>12?1:x<-12&&z>14?.7:x>28&&z<-15?.86:0);}
+// Shared broad vegetation/field masks. These are visual only; no simulation map change.
+export function woodlandCover(x,z){
+  const n=fbm(x*.075+5,z*.075-11);
+  const belt=Math.max(
+    smooth(18,33,-z)*smooth(7,15,Math.abs(x)),
+    smooth(25,38,-x)*(1-smooth(18,29,z)),
+    smooth(27,39,x)*(1-smooth(9,22,z)),
+    smooth(27,39,-x)*smooth(22,35,z)
+  );
+  return belt*(.30+.70*n)*(1-smooth(.25,.85,fieldMask(x,z))*.75)*smooth(5,9,roadDist(x,z));
+}
+export function groundContact(x,z){
+  // Distance to actual rotated building foundation, not its centre.
+  let edge=Infinity;
+  for(const b of BUILDINGS){
+    const c=Math.cos(b.yaw),s=Math.sin(b.yaw),dx=x-b.x,dz=z-b.z;
+    const ax=Math.abs(dx*c-dz*s)-b.w*.5,az=Math.abs(dx*s+dz*c)-b.d*.5;
+    const outside=Math.hypot(Math.max(ax,0),Math.max(az,0));
+    edge=Math.min(edge,outside);
+  }
+  const building=(1-smooth(.12,1.45,edge))*.50;
+  const r=roadDist(x,z), village=(1-smooth(17,23,Math.max(Math.abs(x),Math.abs(z))))*smooth(5,7,Math.max(Math.abs(x),Math.abs(z)));
+  const curb=(1-smooth(.04,.44,Math.abs(r-3.54)))*village*.36;
+  return Math.min(.60,building+curb);
+}
 export function terrainHeight(x,z){
   const r=roadDist(x,z), village=smooth(22,44,Math.hypot(x,z)), off=smooth(3.2,8.5,r);
   const macro=(fbm(x*.022+1,z*.023-2)-.43)*8.8 + Math.sin(x*.039-z*.024)*.85;
@@ -42,7 +67,7 @@ export function layerWeights(x,z){
   const shoulder=smooth(3.15,3.50,r)*(1-smooth(4.5,5.25,r));
   const court=courtyard(x,z)? .60:0;
   const grassland=fieldMask(x,z);
-  const mud=Math.min(1,c*.92+grassland*(.46+.25*Math.sin((x*.55+z*.08)+n*.7))+smooth(4.1,4.8,r)*(1-smooth(5.2,6.1,r))*.35);
-  const woodland=smooth(27,39,Math.hypot(x,z))*(1-grassland)*(.32+.45*n);
+  const mud=Math.min(1,c*.92+grassland*(.35+.24*Math.sin((x*.77+z*.08)+n*.7))+smooth(4.1,4.8,r)*(1-smooth(5.2,6.1,r))*.35);
+  const woodland=woodlandCover(x,z)*(.60+.38*n);
   return [Math.max(0,asphalt),Math.max(0,mud),Math.max(0,woodland),Math.min(1,shoulder*.9+court)];
 }

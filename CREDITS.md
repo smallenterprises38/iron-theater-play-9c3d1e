@@ -21,3 +21,7 @@ All external assets bundled in `./assets/` and `./vendor/` are verified open-lic
 - **Optimized concrete barrier and mossy rock derivatives** (`demo/assets/v4_barrier_lod.glb`, `demo/assets/v4_rock_lod.glb`) — decimated from the supplied Poly Haven CC0 `ph_barrier.glb` and `ph_rock_moss.glb`, with original texture mappings retained. See `scripts/build_v4_prop_lods.py` for the derivative generation.
 - The Abrams remains the CC-BY-4.0 asset credited above; V4 adjusts its material presentation and rig at runtime. Original GLBs and textures are retained.
 - Existing soldier, carbine, vehicle and other asset attributions remain the responsibility of the supplied project's existing asset inventory. V4 introduces no new third-party sources; verify redistribution rights for the complete original inventory before release.
+
+## V4.1 — Surface and woodland refinement
+
+Original shader weathering, terrain contacts, grass geometry, curved trunk meshes and hedgerow placement reuse the supplied asset inventory; no new third-party assets or licenses. The original source meshes/maps remain unchanged.

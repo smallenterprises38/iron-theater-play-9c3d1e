@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { layerWeights, hash, noise, SLICE, roadEW,roadNS } from '../demo/slice-layout.js';
+import { layerWeights, hash, noise, SLICE, roadEW,roadNS,groundContact } from '../demo/slice-layout.js';
 const require=createRequire(import.meta.url);
 const sharp=require('sharp');
 const root=new URL('../',import.meta.url);
@@ -13,21 +13,33 @@ const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 async function bakeGround(out){
   const files=['demo/assets/textures/grass_ground_diff.jpg','assets/textures/brown_mud_leaves_01_diff.jpg','demo/assets/textures/worn_asphalt_diff.jpg','assets/textures/brown_mud_diff.jpg','demo/assets/textures/gravel_road_diff.jpg'];
   const textures=await Promise.all(files.map(f=>sharp(new URL(f,root).pathname).resize(256,256,{fit:'fill'}).removeAlpha().raw().toBuffer()));
-  const dim=1536, rgb=new Uint8Array(dim*dim*3),freq=[.33,.45,.62,.38,.48];
-  const sample=(a,x,z,c)=>{const u=x*freq[a],v=z*freq[a];const ix=Math.floor((u-Math.floor(u))*256),iz=Math.floor((1-(v-Math.floor(v)))*255);return textures[a][(iz*256+ix)*3+c]/255;};
+  // Approximate the calibrated runtime colour mixing in a baked map for the
+  // offline geometry inspector only. Runtime GLSL remains the source of truth.
+  const dim=2048, rgb=new Uint8Array(dim*dim*3),freq=[.33,.45,.62,.38,.48];
+  const linear=v=>v<.04045?v/12.92:Math.pow((v+.055)/1.055,2.4);
+  const srgb=v=>v<.0031308?v*12.92:1.055*Math.pow(v,1/2.4)-.055;
+  const sample=(a,x,z,c)=>{const u=x*freq[a],v=z*freq[a];const ix=Math.floor((u-Math.floor(u))*256),iz=Math.floor((1-(v-Math.floor(v)))*255);return linear(textures[a][(iz*256+ix)*3+c]/255);};
+  const shade=(a,x,z)=>sample(a,x,z,0)*.2126+sample(a,x,z,1)*.7152+sample(a,x,z,2)*.0722;
   for(let j=0;j<dim;j++)for(let i=0;i<dim;i++){
     const x=(i+.5)/dim*SLICE.visualHalf*2-SLICE.visualHalf,z=(j+.5)/dim*SLICE.visualHalf*2-SLICE.visualHalf;
     const [road,mud,forest,rock]=layerWeights(x,z),g=Math.max(0,1-road-mud-forest-rock),sum=Math.max(.001,g+road+mud+forest+rock);
     const weights=[g,forest,road,mud,rock].map(v=>v/sum);
-    const macro=.94+.09*noise(x*.045,z*.045);
-    const ew=Math.abs(z-roadEW(x)),ns=Math.abs(x-roadNS(z));
-    const paint=Math.hypot(x,z)>6&&((ew<.10&&((x*.30%1+1)%1)>.55)||(ns<.10&&((z*.30%1+1)%1)>.55))?road*.54:0;
+    const macro=.76+.38*noise(x*.055,z*.055)+.18*noise(x*.20,z*.20);
+    const ew=Math.abs(z-roadEW(x)),ns=Math.abs(x-roadNS(z)),dist=Math.min(ew,ns);
+    const paint=Math.hypot(x,z)>6&&((ew<.10&&((x*.22%1+1)%1)>.45)||(ns<.10&&((z*.22%1+1)%1)>.45))?road*.32:0;
+    const patch=noise(x*.24-9,z*.24+12),grassLight=clamp(.42+shade(0,x,z)*4.2+shade(0,x*3.88+4.2,z*3.88-1.7)*1.5,.46,1.70);
+    const asphalt=shade(2,x,z)*.28+shade(2,x*3.87-2.2,z*3.87+5.1)*.16;
+    const edge=clamp((dist-2.34)/1.03,0,1)*(.36+.64*noise(x*.83,z*.83));
+    const wear=.74+.48*noise(x*.31,z*.31)+.17*noise(x*1.2,z*1.2);
+    const rut=Math.exp(-Math.pow((dist-1.15)/.34,2))+Math.exp(-Math.pow((dist-2.35)/.30,2))*.7;
+    const occlusion=1-groundContact(x,z)*.65;
     for(let c=0;c<3;c++){
-      const grass=sample(0,x,z,c)*[.96,1.04,.80][c],wood=sample(1,x,z,c)*.92,
-      asphalt=.24+sample(2,x,z,c)*.28,m=sample(3,x,z,c)*[1.02,.97,.88][c],gr=sample(4,x,z,c)*.92;
-      const edge=clamp((Math.min(ew,ns)-2.4)/.95,0,1)*noise(x*.88,z*.88);const roadCol=asphalt*(1-edge*.22)+edge*.04;
-      const col=(grass*weights[0]+wood*weights[1]+m*weights[3]+gr*weights[4])*macro+roadCol*weights[2];
-      rgb[(j*dim+i)*3+c]=Math.round(255*clamp(col*(1-paint)+.75*paint,0,1));
+      const grass=([.052,.085,.023][c]+[.040,.050,.014][c]*patch)*grassLight;
+      const wood=(sample(1,x,z,c)*[.55,.65,.41][c])*.68+grass*.58*.32;
+      const roadCol=(([.022,.025,.025][c]+asphalt)*wear*(1-rut*.20))*(1-edge*.74)+[.066,.043,.027][c]*edge*.74;
+      const m=sample(3,x,z,c)*[.65,.55,.44][c],gr=sample(4,x,z,c)*[.56,.59,.56][c];
+      const col=((grass*weights[0]+wood*weights[1]+m*weights[3]+gr*weights[4])*macro+roadCol*weights[2])*occlusion;
+      rgb[(j*dim+i)*3+c]=Math.round(255*clamp(srgb(Math.max(0,col*(1-paint)+[.42,.40,.35][c]*paint)),0,1));
     }
   }
   const file=path.join(out,'terrain-preview-bake.png');
@@ -37,7 +49,7 @@ function bbox(array){const min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infi
 export async function exportScene(scene,camera,out){
   await fs.mkdir(path.join(out,'images'),{recursive:true});
   const groundPath=await bakeGround(out);
-  const doc={asset:{version:'2.0',generator:'Iron Theater V4 offline geometry inspector'},scene:0,scenes:[{nodes:[]}],nodes:[],meshes:[],materials:[],textures:[],images:[],samplers:[{wrapS:10497,wrapT:10497,magFilter:9729,minFilter:9987}],accessors:[],bufferViews:[],buffers:[{uri:'scene.bin',byteLength:0}],cameras:[],extensionsUsed:['KHR_texture_transform']};
+  const doc={asset:{version:'2.0',generator:'Iron Theater V4.1 offline geometry inspector'},scene:0,scenes:[{nodes:[]}],nodes:[],meshes:[],materials:[],textures:[],images:[],samplers:[{wrapS:10497,wrapT:10497,magFilter:9729,minFilter:9987}],accessors:[],bufferViews:[],buffers:[{uri:'scene.bin',byteLength:0}],cameras:[],extensionsUsed:['KHR_texture_transform']};
   let cursor=0;const buffers=[],imageMap=new Map(),textureMap=new Map(),materialMap=new Map();
   function access(values,type,componentType,target,position=false){
     const src=Buffer.from(values.buffer,values.byteOffset,values.byteLength),pad=(4-cursor%4)%4;
@@ -68,7 +80,8 @@ export async function exportScene(scene,camera,out){
   }
   async function getMaterial(mat,ground=false){
     const key=ground?'terrain':mat.uuid;if(materialMap.has(key))return materialMap.get(key);
-    const m={name:mat.name||key,pbrMetallicRoughness:{baseColorFactor:ground?[1,1,1,1]:[mat.color?.r??1,mat.color?.g??1,mat.color?.b??1,mat.opacity??1],
+    const presentation=mat.customProgramCacheKey?.()||'';
+    const m={name:presentation.startsWith('it-v41-weather-')?presentation+'-'+key:mat.name||key,pbrMetallicRoughness:{baseColorFactor:ground?[1,1,1,1]:[mat.color?.r??1,mat.color?.g??1,mat.color?.b??1,mat.opacity??1],
       metallicFactor:ground?0:mat.metalness??0,roughnessFactor:ground?.96:mat.roughness??.9},doubleSided:mat.side===THREE.DoubleSide};
     const diffuse=await getTexture(mat.map,ground?groundPath:null);
     if(diffuse)m.pbrMetallicRoughness.baseColorTexture=diffuse;

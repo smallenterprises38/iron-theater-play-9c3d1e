@@ -51,7 +51,8 @@ function house(spec,mats){
           // Jagged exposed edge survives with actual openings and a fractured wall cap.
           const keep=(j===count-1)?.28:.42, height=level===0?1.15:.66;
           const g=taperWall(span*keep,height,thick,[[-span*keep/2,height*.65],[-span*keep*.22,height],[span*keep*.05,height*.78],[span*keep/2,height*.35]]);
-          fixture(g,mats.brick,cx-span*.30,y0,depth,0,angle);
+          const fx=cx-span*.30;
+          fixture(g,mats.brick,fx*c+depth*s,y0,-fx*s+depth*c,0,angle);
           continue;
         }
         const door=front&&level===0&&j===Math.floor(count/2), garage=door&&(type==='barn'||type==='workshop');
@@ -97,26 +98,37 @@ function house(spec,mats){
     const fw=destroyed?w*.56:w-.44;
     b(mats.floor,fw,.20,d-.42,destroyed?-w*.22:0,2.75,0);
     if(destroyed){
+      for(let j=0;j<Math.ceil((d-.55)/.27);j++){
+        const z=-d*.5+.36+j*.27, len=fw-.08+hash(z,w)*.24;
+        b(mats.wood,len,.055,.23,-w*.22,2.88,z);
+      }
+    }
+    if(destroyed){
       for(let k=0;k<9;k++)b(mats.wood,.11,.14,d-.28,-w*.44+k*.43,2.68,0);
       for(let k=0;k<4;k++)b(mats.wood,1.7,.12,.16,w*.15+k*.37,2.62-k*.32,.4+k*.45,0,0,-.27);
     }
   }
   // Gabled roof with gutters, exposed rafters and broken roof on the damaged house.
-  const half=d*.5+.32, slope=Math.atan2(rise,half), roofLen=Math.hypot(half,rise);
+  const overhang=.32, half=d*.5+overhang, slope=Math.atan2(rise,d*.5);
+  const eaveY=h-overhang*Math.tan(slope), roofLen=half/Math.cos(slope), roofY=(h+rise+eaveY)*.5;
   for(const sign of [-1,1]){
     const width=destroyed?(sign===1?w*.47:w*.72):w+.66;
     const rx=destroyed?(-w*.5+width*.5-.16):0;
-    b(roof,width,.135,roofLen+.12,rx,h+rise*.5,sign*half*.5,sign*slope);
-    b(mats.wood,width,.13,.13,rx,h-.015,sign*half);
-    b(mats.metal,width,.095,.105,rx,h-.10,sign*(half+.07));
-    if(!destroyed)b(mats.metal,.085,h-.2,.09,w*.44,(h-.2)*.5,sign*(half-.13));
+    b(roof,width,.135,roofLen+.12,rx,roofY+.055,sign*half*.5,sign*slope);
+    b(mats.wood,width,.13,.13,rx,eaveY-.015,sign*half);
+    b(mats.metal,width,.095,.105,rx,eaveY-.10,sign*(half+.07));
+    if(!destroyed)b(mats.metal,.085,h-.2,.09,w*.44,(eaveY-.2)*.5,sign*(half-.13));
   }
   fixture(gable(d,rise,.24),wall,-w/2,h,0,0,-Math.PI/2);
-  if(!destroyed)fixture(gable(d,rise,.24),wall,w/2,h,0,Math.PI/2);
+  // Raking fascia follows the same roof profile on both gable ends.
+  for(const end of [-1,1]) if(end===-1||!destroyed){
+    for(const sign of [-1,1])b(mats.wood,.11,.14,roofLen+.12,end*(w*.5+.27),roofY+.015,sign*half*.5,sign*slope);
+  }
+  if(!destroyed)fixture(gable(d,rise,.24),wall,w/2,h,0,0,Math.PI/2);
   else {
     for(let j=0;j<6;j++){
       const x=-w*.33+j*w*.15;
-      for(const sign of [-1,1])b(mats.wood,.13,.17,roofLen,x,h+rise*.5-.12,sign*half*.5,sign*slope);
+      for(const sign of [-1,1])b(mats.wood,.13,.17,roofLen,x,roofY-.12,sign*half*.5,sign*slope);
     }
     // A fractured gable remnant and roof debris, rather than a texture-only state.
     fixture(taperWall(d,rise,.28,[[-d/2,.25],[-d*.31,1.4],[-d*.14,.38],[0,.65],[d*.30,.21],[d/2,.10]]),mats.brick,w/2,h,0,0,Math.PI/2);
@@ -143,18 +155,74 @@ export function buildVillage(scene,mats){
 
 // Surface weathering uses world-independent local coordinates; no extra texture
 // fetches or post-processing needed. Remains a standard PBR material.
-export function weatherArchitecture(material,{roof=false}={}){
-  material.customProgramCacheKey=()=>roof?'it-v4-weather-roof':'it-v4-weather-masonry';
+export function weatherArchitecture(material,{roof=false,plaster=false,ground=false,interior=false}={}){
+  const mode=roof?'roof':plaster?'plaster':ground?'ground':interior?'interior':'masonry';
+  material.customProgramCacheKey=()=>`it-v41-weather-${mode}`;
   material.onBeforeCompile=shader=>{
-    shader.vertexShader=shader.vertexShader.replace('#include <common>','#include <common>\nvarying vec3 itBuildingPos;').replace('#include <begin_vertex>','#include <begin_vertex>\nitBuildingPos=transformed;');
-    shader.fragmentShader=shader.fragmentShader.replace('#include <common>','#include <common>\nvarying vec3 itBuildingPos;\nfloat itBHash(vec2 q){q=fract(q*vec2(123.4,456.7));q+=dot(q,q+45.3);return fract(q.x*q.y);}\nfloat itBNoise(vec2 q){vec2 i=floor(q),f=fract(q);f=f*f*(3.0-2.0*f);return mix(mix(itBHash(i),itBHash(i+vec2(1.,0.)),f.x),mix(itBHash(i+vec2(0.,1.)),itBHash(i+vec2(1.)),f.x),f.y);}')
+    // Local building coordinates are metric; ground uses instance-transformed world
+    // coordinates so neighbouring paving slabs are not identical.
+    shader.vertexShader=shader.vertexShader.replace('#include <common>','#include <common>\nvarying vec3 itBuildingPos;').replace('#include <begin_vertex>',`#include <begin_vertex>
+      itBuildingPos=transformed;
+      ${ground?'#ifdef USE_INSTANCING\nitBuildingPos=(instanceMatrix*vec4(transformed,1.0)).xyz;\n#endif':''}`);
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+varying vec3 itBuildingPos;
+float itBHash(vec2 q){q=fract(q*vec2(123.4,456.7));q+=dot(q,q+45.3);return fract(q.x*q.y);}
+float itBNoise(vec2 q){vec2 i=floor(q),f=fract(q);f=f*f*(3.0-2.0*f);return mix(mix(itBHash(i),itBHash(i+vec2(1.,0.)),f.x),mix(itBHash(i+vec2(0.,1.)),itBHash(i+vec2(1.)),f.x),f.y);}
+vec2 itWallUV(vec3 p){
+  // Project onto the dominant face using derivatives. Avoid diagonal texture stretching.
+  vec3 n=abs(cross(dFdx(p),dFdy(p)));
+  return n.y>max(n.x,n.z)?p.xz:n.x>n.z?p.zy:p.xy;
+}
+float itPlasterGrain(vec2 q){
+  float fine=itBNoise(q*39.0), mid=itBNoise(q*8.2);
+  float macro=itBNoise(q*1.35+vec2(3.1,-7.2));
+  return .47*macro+.33*mid+.20*fine;
+}
+`)
       .replace('#include <color_fragment>',`#include <color_fragment>
+      vec2 itBQ=itWallUV(itBuildingPos);
       float itBuildingLuma=dot(diffuseColor.rgb,vec3(.2126,.7152,.0722));
-      diffuseColor.rgb=mix(diffuseColor.rgb,vec3(itBuildingLuma),${roof?'.32':'.14'});
-      float itBW=itBNoise(itBuildingPos.xz*.9+vec2(itBuildingPos.y*.22));
-      float itStreak=itBNoise(vec2((itBuildingPos.x+itBuildingPos.z)*5.,itBuildingPos.y*.55));
-      diffuseColor.rgb*=.89+itBW*.17;
-      ${roof?'diffuseColor.rgb*=.92+itStreak*.10;':'diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(.67,.66,.57),(1.0-smoothstep(.15,1.35,itBuildingPos.y))*.38); diffuseColor.rgb*=1.0-.12*smoothstep(.53,.80,itStreak);'}`);
+      float itBuildingGrain=itPlasterGrain(itBQ);
+      float itBuildingBlotch=smoothstep(.43,.73,itBNoise(itBQ*.83+3.0)*.63+itBNoise(itBQ*3.1)*.37);
+      float itBuildingStreak=itBNoise(vec2(itBQ.x*6.5,itBQ.y*.52));
+      float itBuildingDamp=(1.0-smoothstep(.10,1.1+itBNoise(itBQ*1.1)*.9,itBuildingPos.y));
+      diffuseColor.rgb=mix(diffuseColor.rgb,vec3(itBuildingLuma),${roof?'.20':'.10'});
+      ${plaster?`
+        // Mottled render, plaster pores and discoloured exposed substrate.
+        float itFlake=smoothstep(.60,.78,itBNoise(itBQ*4.4)*.60+itBNoise(itBQ*.75)*.40);
+        float itHair=1.0-smoothstep(.015,.05,abs(fract(itBQ.x*.71+itBNoise(itBQ*2.7)*.47)-.5));
+        itHair*=smoothstep(.59,.82,itBNoise(itBQ*1.8-11.0));
+        diffuseColor.rgb*=.63+itBuildingGrain*.70;
+        diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(.58,.47,.36),itFlake*.53);
+        diffuseColor.rgb*=1.0-itBuildingBlotch*.28-itHair*.30;
+        diffuseColor.rgb*=1.0-itBuildingDamp*.36;
+        diffuseColor.rgb*=1.0-smoothstep(.55,.82,itBuildingStreak)*.15;
+      `:roof?`
+        diffuseColor.rgb*=.68+itBuildingGrain*.45;
+        diffuseColor.rgb*=1.0-itBuildingBlotch*.23;
+      `:ground?`
+        diffuseColor.rgb*=.65+itBuildingGrain*.62;
+        diffuseColor.rgb*=1.0-itBuildingBlotch*.34;
+      `:interior?`
+        diffuseColor.rgb*=.50+itBuildingGrain*.45;
+      `:`
+        diffuseColor.rgb*=.72+itBuildingGrain*.42;
+        diffuseColor.rgb*=1.0-itBuildingBlotch*.24-itBuildingDamp*.24;
+      `}
+      `);
+    if(plaster||ground){
+      // A low-amplitude height gradient adds micro relief where the base plaster
+      // normal photograph contains little information. Derivative AA at distance.
+      shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
+      vec2 itBNQ=itWallUV(itBuildingPos);
+      float itBRelief=itPlasterGrain(itBNQ);
+      vec3 itBDX=dFdx(-vViewPosition),itBDY=dFdy(-vViewPosition);
+      vec3 itBR1=cross(itBDY,normal),itBR2=cross(normal,itBDX);
+      float itBDet=dot(itBDX,itBR1);
+      vec3 itBGrad=sign(itBDet)*(dFdx(itBRelief)*itBR1+dFdy(itBRelief)*itBR2);
+      normal=normalize(normal*max(abs(itBDet),.0000001)-itBGrad*.020);
+      `);
+    }
   };
   return material;
 }

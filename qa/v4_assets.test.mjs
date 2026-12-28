@@ -123,14 +123,15 @@ test('visual damage swaps actual architecture geometry once and keeps shared mat
 
 test('building weather shader hooks target the standard Three r170 shader chunks',async()=>{
   const {weatherArchitecture}=await import('../demo/village-buildings.js');
-  for(const roof of [false,true]){
-    const mat=weatherArchitecture(new THREE.MeshStandardMaterial(),{roof});
+  for(const options of [{roof:true},{plaster:true},{ground:true},{interior:true},{}]){
+    const mat=weatherArchitecture(new THREE.MeshStandardMaterial(),options);
     const {vertexShader,fragmentShader}=THREE.ShaderLib.standard;
     const shader={vertexShader,fragmentShader,uniforms:{}};
     mat.onBeforeCompile(shader);
     assert.ok(shader.vertexShader.includes('itBuildingPos=transformed;'));
     assert.ok(shader.fragmentShader.includes('float itBuildingLuma'));
-    assert.ok(shader.fragmentShader.includes('float itBW=itBNoise'));
-    assert.ok(shader.fragmentShader.includes(roof?'diffuseColor.rgb*=.92+itStreak*.10':'smoothstep(.15,1.35,itBuildingPos.y)'));
+    assert.ok(shader.fragmentShader.includes('float itBuildingGrain=itPlasterGrain'));
+    if(options.plaster||options.ground)assert.ok(shader.fragmentShader.includes('vec3 itBGrad'));
+    if(options.plaster)assert.ok(shader.fragmentShader.includes('float itFlake'));
   }
 });
