@@ -1,3 +1,4 @@
+import { CRATERS } from './slice-layout.js';
 // Three.js MeshStandardMaterial augmentation; custom sampling is shared by
 // colour, roughness and indirect occlusion. No new external dependencies.
 const COMMON = `
@@ -5,6 +6,7 @@ const COMMON = `
 varying vec4 vSplat;
 varying vec3 vWorldPos;
 varying float vGroundContact;
+varying vec4 vField;
 uniform sampler2D uGrassD, uForestD, uCobbleD, uMudD, uRockD;
 uniform sampler2D uGrassN, uCobbleN;
 #ifdef IT_PACKED_ARM
@@ -16,16 +18,18 @@ float itNoise(vec2 p) { vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
   return mix(mix(itHash(i),itHash(i+vec2(1.,0.)),f.x),mix(itHash(i+vec2(0.,1.)),itHash(i+vec2(1.,1.)),f.x),f.y); }
 // Discontinuous elongated fracture segments with antialiased edges.
 float itFractures(vec2 p) {
-  vec2 q=vec2(p.x*.62+p.y*.34,p.y*1.08-p.x*.21);
+  vec2 warp=vec2(itNoise(p*.54+2.7),itNoise(p*.67-7.3))-.5;
+  p+=warp*1.44;
+  vec2 q=vec2(p.x*.43+p.y*.34,p.y*.82-p.x*.21);
   float row=floor(q.y);
   float shifted=q.x+itHash(vec2(row,7.3))*.67;
   vec2 id=vec2(floor(shifted),row);
-  float bend=(itNoise(p*2.8+3.1)-.5)*.11;
+  float bend=(itNoise(p*2.8+3.1)-.5)*.17;
   float d=abs(fract(q.y)-.5+bend);
   float aa=clamp(fwidth(q.y),.004,.065);
-  float line=1.0-smoothstep(.011,.018+aa,d);
+  float line=1.0-smoothstep(.005,.013+aa,d);
   float gap=smoothstep(.06,.17,fract(shifted))*(1.0-smoothstep(.76,.97,fract(shifted)));
-  return line*gap*smoothstep(.33,.56,itHash(id+5.0));
+  return line*gap*smoothstep(.37,.69,itHash(id+5.0))*smoothstep(.28,.65,itNoise(p*.26+3.0));
 }
 float itRuts(float dist, float along) {
   float da=(abs(dist)-1.15)/0.34, db=(abs(dist)-2.35)/0.30;
@@ -34,6 +38,9 @@ float itRuts(float dist, float along) {
   return clamp((a+b*0.70)*(0.80+0.20*sin(along*14.0)),0.0,1.0);
 }
 `;
+// Shared coordinates; generate a small unrolled GLSL expression once.
+const craterScorch = CRATERS.map(([x,z,r])=>`exp(-pow(length(itXZ-vec2(${x.toFixed(3)},${z.toFixed(3)}))/${(r*1.48).toFixed(3)},2.0))`).join('+');
+const craterCore = CRATERS.map(([x,z,r])=>`exp(-pow(length(itXZ-vec2(${x.toFixed(3)},${z.toFixed(3)}))/${(r*.72).toFixed(3)},2.0))`).join('+');
 const MAP = `
 // All layers use the same normalized weights for colour, roughness and AO.
 // Channel mapping: r=asphalt road (uCobble*), g=mud/ruts (uMud*), b=woodland floor (uForest*), a=gravel shoulder (uRock*).
@@ -41,11 +48,14 @@ vec2 itXZ=vWorldPos.xz;
 float itEW=itXZ.y-sin(itXZ.x*0.042)*1.15;
 float itNS=itXZ.x-sin(itXZ.y*0.048)*1.05;
 float itRoadDist=min(abs(itEW),abs(itNS));
-float itExactRoad=1.0-smoothstep(3.13,3.54,itRoadDist+(itNoise(itXZ*.22)-.5)*.16);
+float itScorch=clamp(${craterScorch},0.0,1.0);
+float itCraterCore=clamp(${craterCore},0.0,1.0);
+float itShoulderJitter=(itNoise(itXZ*.64)-.5)*.42+(itNoise(itXZ*.24)-.5)*.22;
+float itExactRoad=(1.0-smoothstep(3.02,3.68,itRoadDist+itShoulderJitter))*(1.0-itCraterCore*.78);
 float itCob=clamp(mix(vSplat.r,itExactRoad,smoothstep(25.0,36.0,length(itXZ))),0.0,1.0);
 float itMud=clamp(vSplat.g,0.0,1.0)*(1.0-itCob*0.58);
 float itForest=clamp(vSplat.b,0.0,1.0)*(1.0-itCob)*(1.0-itMud*0.50);
-float itRock=clamp(vSplat.a,0.0,1.0)*(1.0-itCob*0.78);
+float itRock=clamp(vSplat.a,0.0,1.0)*(1.0-itCob*0.78)*(.76+.23*itNoise(itXZ*.67));
 float itGrass=max(0.0,1.0-itCob-itMud-itForest-itRock);
 float itSum=max(0.001,itGrass+itForest+itCob+itMud+itRock);
 itGrass/=itSum; itForest/=itSum; itCob/=itSum; itMud/=itSum; itRock/=itSum;
@@ -63,28 +73,49 @@ float itFieldStrip=0.90+0.12*sin(itXZ.x*4.8+itXZ.y*.49+itNoise(itXZ*.1)*.9);
 vec3 itRawGrass=texture2D(uGrassD,itGrassUV).rgb;
 float itGrassLuma=dot(itRawGrass,vec3(.2126,.7152,.0722));
 float itGrassGrain=dot(texture2D(uGrassD,itXZ*1.28+vec2(4.2,-1.7)).rgb,vec3(.2126,.7152,.0722));
-vec3 itGrassCol=mix(vec3(.052,.085,.023),vec3(.092,.135,.037),itPatchGrass);
-itGrassCol*=clamp(.42+itGrassLuma*4.2+itGrassGrain*1.5,.46,1.70)*mix(1.0,itFieldStrip,itMud*.65);
+vec3 itGrassCol=mix(vec3(.041,.060,.018),vec3(.082,.112,.032),itPatchGrass);
+itGrassCol*=clamp(.34+itGrassLuma*4.4+itGrassGrain*2.1,.38,1.70)*mix(1.0,itFieldStrip,itMud*.65);
+itGrassCol*=.80+.35*itNoise(itXZ*1.22)+.20*itNoise(itXZ*3.1);
 vec3 itForestCol=texture2D(uForestD,itForestUV).rgb*vec3(.55,.65,.41);
 itForestCol=mix(itForestCol,itGrassCol*.58,.32);
 vec3 itRawAsphalt=texture2D(uCobbleD,itCobbleUV).rgb;
 float itAggregate=dot(itRawAsphalt,vec3(.2126,.7152,.0722));
 float itAggregateFine=dot(texture2D(uCobbleD,itXZ*2.4+vec2(-2.2,5.1)).rgb,vec3(.2126,.7152,.0722));
-vec3 itAsphaltCol=vec3(.022,.025,.025)+vec3(itAggregate*.28+itAggregateFine*.16);
+vec3 itAsphaltCol=vec3(.017,.018,.016)+vec3(itAggregate*.30+itAggregateFine*.20);
 vec3 itMudCol=texture2D(uMudD,itMudUV).rgb*vec3(.65,.55,.44);
 vec3 itGravelCol=texture2D(uRockD,itRockUV).rgb*vec3(.56,.59,.56);
-float itAsphWear=.74+.48*itNoise(itXZ*.31)+.17*itNoise(itXZ*1.2);
+float itAsphWear=.64+.52*itNoise(itXZ*.31)+.34*itNoise(itXZ*1.2);
 itAsphaltCol*=itAsphWear;
 // Four worn wheel paths. Patch boundaries and irregular broken seal lines,
 // with tracked dirt most visible near village shoulders and crossings.
 float itWorn=abs(itEW)<abs(itNS)?itRuts(itEW,itXZ.x):itRuts(itNS,itXZ.y);
-float itPatch=smoothstep(.52,.75,itNoise(itXZ*.37+vec2(12.,-7.)));
+float itPatch=smoothstep(.52,.73,itNoise(itXZ*.37+vec2(12.,-7.)));
+float itPatch2=smoothstep(.43,.64,itNoise(itXZ*.18-vec2(6.0,7.0)))*smoothstep(.30,.66,itNoise(itXZ*.70));
 float itCrack=max(itFractures(itXZ),itFractures(vec2(itXZ.y*.91,-itXZ.x*.88)+7.1)*.67);
-float itEdgeDirt=smoothstep(2.34,3.37,itRoadDist)*(.36+.64*itNoise(itXZ*.83));
+float itEdgeDirt=smoothstep(2.05,3.49,itRoadDist+itShoulderJitter*1.6)*(.25+.75*itNoise(itXZ*.83));
 float itTracking=(1.0-smoothstep(7.,15.,length(itXZ)))*itNoise(itXZ*.57)*itWorn;
-itAsphaltCol*=1.0-itWorn*.20-itPatch*.31;
-itAsphaltCol=mix(itAsphaltCol,vec3(.009,.009,.008),itCrack*.85);
-itAsphaltCol=mix(itAsphaltCol,vec3(.066,.043,.027),clamp(itEdgeDirt*.74+itTracking*.32,0.,.82));
+itAsphaltCol*=1.0-itWorn*.13-itPatch*.42+itPatch2*.16;
+itAsphaltCol=mix(itAsphaltCol,vec3(.009,.009,.008),itCrack*.62);
+itAsphaltCol=mix(itAsphaltCol,vec3(.066,.043,.027),clamp(itEdgeDirt*.80+itTracking*.52,0.,.84));
+
+// Persistent paired vehicle tread marks across the western approach. The
+// curved centreline meets the display tank's position and heading, rather
+// than wallpapering the whole road with regular tire-like stripes.
+float itTrackCenter=sin(itXZ.x*.042)*1.15+.89*smoothstep(-23.0,-5.0,itXZ.x)+.22*(itXZ.x+5.0)*exp(-((itXZ.x+5.0)/7.0)*((itXZ.x+5.0)/7.0));
+float itTrackSide=itXZ.y-itTrackCenter;
+float itTrackBand=1.0-smoothstep(.21,.39,abs(abs(itTrackSide)-1.20));
+float itTrackLength=smoothstep(-42.0,-32.0,itXZ.x)*(1.0-smoothstep(-6.0,-4.0,itXZ.x));
+float itTreadQ=itXZ.x*3.4+itTrackSide*.62+itNoise(itXZ*1.7)*.14;
+float itTreadAA=min(.24,fwidth(itTreadQ));
+float itPads=smoothstep(.09,.18+itTreadAA,fract(itTreadQ))*(1.0-smoothstep(.60,.78+itTreadAA,fract(itTreadQ)));
+float itTracks=itTrackBand*itTrackLength*(.36+.64*itNoise(itXZ*.57+4.0));
+float itMudTrack=itTracks*(.39+.61*itPads)*(.52+.48*itNoise(itXZ*2.2));
+itAsphaltCol=mix(itAsphaltCol,vec3(.085,.056,.031),itMudTrack*.74);
+itAsphaltCol*=1.0-itTracks*.17;
+// Dark paired rubber impressions leading up the southern road to the MRAP.
+float itTireSide=itXZ.x-sin(itXZ.y*.048)*1.05;
+float itTire=exp(-((abs(itTireSide+.45)-.86)/.16)*((abs(itTireSide+.45)-.86)/.16))*smoothstep(12.0,15.0,itXZ.y)*(1.0-smoothstep(31.0,42.0,itXZ.y));
+itAsphaltCol*=1.0-itTire*.24;
 
 // Faded European dashed center lane markings along E-W and N-S roads (broken by wear & crossroads)
 float itCrossClear=smoothstep(4.2,6.4,length(itXZ));
@@ -92,23 +123,33 @@ float itDashEW=(1.0-smoothstep(0.06,0.12,abs(itEW)))*step(0.45,fract(itXZ.x*0.22
 float itDashNS=(1.0-smoothstep(0.06,0.12,abs(itNS)))*step(0.45,fract(itXZ.y*0.22))*itCrossClear;
 float itEdgeEW=1.0-smoothstep(0.05,0.10,abs(abs(itEW)-3.15));
 float itEdgeNS=1.0-smoothstep(0.05,0.10,abs(abs(itNS)-3.15));
-float itPaintWear=smoothstep(0.28,0.74,itNoise(itXZ*0.65));
+float itPaintWear=(.15+.65*smoothstep(.25,.68,itNoise(itXZ*.81)))*smoothstep(.22,.62,itNoise(itXZ*4.0+vec2(6.0,3.0)));
+itPaintWear*=1.0-max(itTracks*.88,itScorch*.88);
 float itLanePaint=clamp((itDashEW+itDashNS)*0.65+(itEdgeEW+itEdgeNS)*0.22*itCrossClear,0.0,0.70)*itCob*itPaintWear;
-itAsphaltCol=mix(itAsphaltCol,vec3(0.42,0.40,0.35),itLanePaint*0.62);
+itAsphaltCol=mix(itAsphaltCol,vec3(0.36,0.34,0.29),itLanePaint*0.62);
 
 vec3 itColor=(itGrassCol*itGrass+itForestCol*itForest+itMudCol*itMud+itGravelCol*itRock)*itMacro+itAsphaltCol*itCob;
+// Parcel mask and row coordinates are supplied in real metres by layout.
+// Smooth row patterns at distance to avoid moire on mobile.
+float itParcel=clamp(vField.x+vField.y+vField.z,0.,1.)*(1.0-itCob);
+float itRowCoord=vField.w*(1.15+vField.z*.37)+.035*itNoise(itXZ*.7);
+float itRowAA=1.0-smoothstep(.18,.58,fwidth(itRowCoord));
+float itRow=(.5+.5*cos(itRowCoord*6.283185)) * itRowAA+.5*(1.0-itRowAA);
+vec3 itPlowed=(itMudCol*.80+vec3(.016,.009,.005))*(.62+itRow*.63);
+vec3 itStubble=mix(vec3(.100,.072,.032),vec3(.16,.133,.066),itRow)*(.72+itGrassGrain*2.1);
+vec3 itCrop=mix(itPlowed,vec3(.047,.079,.022)*(.68+itGrassGrain*3.2),smoothstep(.31,.77,itRow));
+vec3 itFieldCol=(itPlowed*vField.x+itStubble*vField.y+itCrop*vField.z)/max(.001,vField.x+vField.y+vField.z);
+itColor=mix(itColor,itFieldCol*itMacro,itParcel*.94);
 
 // Muddy tank track ruts pressed across verges & tracking dirt onto the asphalt
 float itRut=max(itRuts(itEW,itXZ.x)*(1.0-smoothstep(3.4,4.9,abs(itEW))),itRuts(itNS,itXZ.y)*(1.0-smoothstep(3.4,4.9,abs(itNS))))*(1.0-itCob)*0.6;
-// Displaced shell craters with scorched inner soil
-float itScorch=clamp(
-  exp(-pow(length(itXZ-vec2(8.0,-5.2))/2.1,2.0))+
-  exp(-pow(length(itXZ-vec2(12.6,-2.5))/1.75,2.0))+
-  exp(-pow(length(itXZ-vec2(-10.4,2.9))/1.65,2.0)),
-  0.0,1.0);
+// The craters are also displaced in terrainHeight; darken bowls and the
+// irregular blast halo without painting conspicuous round black stickers.
+float itBlastEdge=clamp(itScorch*(.61+.62*itNoise(itXZ*1.55)),0.,1.);
 float itWet=clamp(smoothstep(0.54,0.78,itNoise(itXZ*0.26))*(itMud*0.72+itRut*0.48+itCob*0.025),0.0,0.68);
-itColor=mix(itColor,vec3(0.23,0.19,0.15),itRut*(0.42+0.26*(1.0-itCob)));
-itColor=mix(itColor,vec3(0.065,0.058,0.050),itScorch*0.72);
+itColor=mix(itColor,vec3(.087,.057,.032),itRut*(.25+.35*(1.0-itCob)));
+itColor=mix(itColor,vec3(.032,.025,.019),itBlastEdge*.65);
+itColor=mix(itColor,vec3(.014,.012,.009),itCraterCore*.82);
 // Contact at masonry footings and curb lips, baked from exact village layout.
 float itContact=clamp(vGroundContact,0.,.60);
 diffuseColor.rgb*=itColor*(1.0-itWet*0.22)*(1.0-itContact*.65);
@@ -137,6 +178,8 @@ vec3 itViewX=mat3(viewMatrix)*vec3(1.0,0.0,0.0);
 vec3 itTangent=normalize(itViewX-normal*dot(normal,itViewX)+vec3(0.00001));
 vec3 itBitangent=normalize(cross(itTangent,normal));
 normal=normalize(normal+(itTangent*itDetail.x+itBitangent*itDetail.y)*itStrength);
+float itFurrowSlope=sin(itRowCoord*6.283185)*itRowAA*itParcel*.15*(1.0-smoothstep(18.,63.,length(vViewPosition)));
+normal=normalize(normal+itTangent*itFurrowSlope);
 `;
 const ROUGHNESS = `
 #include <roughnessmap_fragment>
@@ -161,7 +204,7 @@ function replaceOnce(source, needle, replacement, label) {
 
 export function attachTerrainMaterial(material, textures, profile) {
   const useArm = Boolean(profile.arm && textures.grassA && textures.forestA && textures.cobbleA && textures.mudA && textures.rockA);
-  material.customProgramCacheKey = () => `it-terrain-v41-${useArm ? 'arm' : 'lite'}`;
+  material.customProgramCacheKey = () => `it-terrain-v42-${useArm ? 'arm' : 'lite'}`;
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, {
       uGrassD: { value: textures.grassD }, uForestD: { value: textures.forestD },
@@ -174,9 +217,9 @@ export function attachTerrainMaterial(material, textures, profile) {
       uCobbleA: { value: textures.cobbleA }, uMudA: { value: textures.mudA }, uRockA: { value: textures.rockA },
     });
     shader.vertexShader = replaceOnce(shader.vertexShader, '#include <common>',
-      '#include <common>\nattribute vec4 aSplat;\nattribute float aGroundContact;\nvarying vec4 vSplat;\nvarying vec3 vWorldPos;\nvarying float vGroundContact;', 'vertex common');
+      '#include <common>\nattribute vec4 aSplat;\nattribute float aGroundContact;\nattribute vec4 aField;\nvarying vec4 vSplat;\nvarying vec3 vWorldPos;\nvarying float vGroundContact;\nvarying vec4 vField;', 'vertex common');
     shader.vertexShader = replaceOnce(shader.vertexShader, '#include <begin_vertex>',
-      '#include <begin_vertex>\nvSplat=aSplat;\nvGroundContact=aGroundContact;\nvWorldPos=(modelMatrix*vec4(transformed,1.0)).xyz;', 'begin_vertex');
+      '#include <begin_vertex>\nvSplat=aSplat;\nvGroundContact=aGroundContact;\nvField=aField;\nvWorldPos=(modelMatrix*vec4(transformed,1.0)).xyz;', 'begin_vertex');
     const common = useArm ? `#define IT_PACKED_ARM\n${COMMON}` : COMMON;
     shader.fragmentShader = replaceOnce(shader.fragmentShader, '#include <common>', common, 'fragment common');
     shader.fragmentShader = replaceOnce(shader.fragmentShader, '#include <map_fragment>', `#include <map_fragment>\n${MAP}`, 'map_fragment');

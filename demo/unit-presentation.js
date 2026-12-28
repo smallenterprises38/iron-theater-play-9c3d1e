@@ -4,6 +4,19 @@ import * as THREE from 'three';
 const TURRET_PARTS=['Object_3','Object_4','Object_6','Object_13','Object_16','Object_17','Object_18','Object_23','Object_28'];
 export function calibrateVehicleMaterials(root){
   const cache=new Map();
+  root.updateWorldMatrix(true,true);
+  const inverse=root.matrixWorld.clone().invert(), bounds=new THREE.Box3();
+  root.traverse(o=>{
+    if(!o.isMesh||!o.geometry)return;
+    o.geometry.computeBoundingBox();
+    bounds.union(o.geometry.boundingBox.clone().applyMatrix4(inverse.clone().multiply(o.matrixWorld)));
+  });
+  const minY=Number.isFinite(bounds.min.y)?bounds.min.y:0;
+  const height=Math.max(.1,Number.isFinite(bounds.max.y)?bounds.max.y-minY:1);
+  // One uniform matrix per vehicle; translates the shader into chassis-root
+  // space regardless of map slope, position, yaw or animated turret.
+  const transform={value:inverse}, lower={value:minY}, span={value:height};
+
   root.traverse(o=>{
     if(!o.isMesh||!o.material)return;
     const convert=orig=>{
@@ -19,17 +32,42 @@ export function calibrateVehicleMaterials(root){
       mat.metalness=/glass|lens|optic/.test(name)?.13:.035;
       mat.envMapIntensity=.27;
       if(mat.color)mat.color.multiply(new THREE.Color(0xe5dfcf));
-      // Subtle material-local lower-hull dust, no texture replacement.
       const prev=mat.onBeforeCompile;
-      mat.customProgramCacheKey=()=> 'it-v4-vehicle-dust';
+      mat.customProgramCacheKey=()=> 'it-v42-vehicle-grime';
       mat.onBeforeCompile=shader=>{
         prev.call(mat,shader);
-        shader.vertexShader=shader.vertexShader.replace('#include <common>','#include <common>\nvarying vec3 itPartPosition;').replace('#include <begin_vertex>','#include <begin_vertex>\nitPartPosition=(modelMatrix*vec4(transformed,1.0)).xyz;');
-        shader.fragmentShader=shader.fragmentShader.replace('#include <common>','#include <common>\nvarying vec3 itPartPosition;').replace('#include <color_fragment>','#include <color_fragment>\nfloat itDust=0.16*(1.0-smoothstep(0.35,1.4,itPartPosition.y));\ndiffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.27,0.22,0.15),itDust);');
+        shader.uniforms.itVehicleWorldToRoot=transform;
+        shader.uniforms.itVehicleMinY=lower;
+        shader.uniforms.itVehicleHeight=span;
+        shader.vertexShader=shader.vertexShader.replace('#include <common>','#include <common>\nuniform mat4 itVehicleWorldToRoot;\nvarying vec3 itPartPosition;').replace('#include <begin_vertex>','#include <begin_vertex>\nitPartPosition=(itVehicleWorldToRoot*modelMatrix*vec4(transformed,1.0)).xyz;');
+        shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+uniform float itVehicleMinY;
+uniform float itVehicleHeight;
+varying vec3 itPartPosition;
+float itGrimeNoise(vec2 p){
+  vec2 i=floor(p),f=fract(p); f=f*f*(3.0-2.0*f);
+  float a=fract(sin(dot(i,vec2(127.1,311.7)))*43758.5453);
+  float b=fract(sin(dot(i+vec2(1,0),vec2(127.1,311.7)))*43758.5453);
+  float c=fract(sin(dot(i+vec2(0,1),vec2(127.1,311.7)))*43758.5453);
+  float d=fract(sin(dot(i+vec2(1,1),vec2(127.1,311.7)))*43758.5453);
+  return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
+}`).replace('#include <color_fragment>',`#include <color_fragment>
+float itLevel=(itPartPosition.y-itVehicleMinY)/itVehicleHeight;
+float itStreak=itGrimeNoise(itPartPosition.xz*4.5+vec2(itPartPosition.y*.6));
+float itSpeckle=itGrimeNoise(itPartPosition.xz*22.0+vec2(itPartPosition.y*4.0));
+float itDust=(1.0-smoothstep(.10,.51,itLevel+(itStreak-.5)*.11))*(.16+.29*itStreak);
+float itMud=(1.0-smoothstep(.03,.24,itLevel+(itSpeckle-.5)*.09))*(.20+.26*itSpeckle);
+diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.21,.158,.092),itDust);
+diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.065,.044,.026),itMud);
+`);
       };
       cache.set(orig.uuid,mat);return mat;
     };
     o.material=Array.isArray(o.material)?o.material.map(convert):convert(o.material);
+    const previous=o.onBeforeRender;
+    o.onBeforeRender=function(...args){
+      root.updateWorldMatrix(true,false);transform.value.copy(root.matrixWorld).invert();previous?.apply(this,args);
+    };
     o.castShadow=true;o.receiveShadow=true;
   });
 }

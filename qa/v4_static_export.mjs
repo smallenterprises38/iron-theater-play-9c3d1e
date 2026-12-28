@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { layerWeights, hash, noise, SLICE, roadEW,roadNS,groundContact } from '../demo/slice-layout.js';
+import { layerWeights, hash, noise, SLICE, roadEW,roadNS,groundContact,parcelSample,craterMask } from '../demo/slice-layout.js';
 const require=createRequire(import.meta.url);
 const sharp=require('sharp');
 const root=new URL('../',import.meta.url);
@@ -15,7 +15,7 @@ async function bakeGround(out){
   const textures=await Promise.all(files.map(f=>sharp(new URL(f,root).pathname).resize(256,256,{fit:'fill'}).removeAlpha().raw().toBuffer()));
   // Approximate the calibrated runtime colour mixing in a baked map for the
   // offline geometry inspector only. Runtime GLSL remains the source of truth.
-  const dim=2048, rgb=new Uint8Array(dim*dim*3),freq=[.33,.45,.62,.38,.48];
+  const dim=1536, rgb=new Uint8Array(dim*dim*3),freq=[.33,.45,.62,.38,.48];
   const linear=v=>v<.04045?v/12.92:Math.pow((v+.055)/1.055,2.4);
   const srgb=v=>v<.0031308?v*12.92:1.055*Math.pow(v,1/2.4)-.055;
   const sample=(a,x,z,c)=>{const u=x*freq[a],v=z*freq[a];const ix=Math.floor((u-Math.floor(u))*256),iz=Math.floor((1-(v-Math.floor(v)))*255);return linear(textures[a][(iz*256+ix)*3+c]/255);};
@@ -26,19 +26,32 @@ async function bakeGround(out){
     const weights=[g,forest,road,mud,rock].map(v=>v/sum);
     const macro=.76+.38*noise(x*.055,z*.055)+.18*noise(x*.20,z*.20);
     const ew=Math.abs(z-roadEW(x)),ns=Math.abs(x-roadNS(z)),dist=Math.min(ew,ns);
-    const paint=Math.hypot(x,z)>6&&((ew<.10&&((x*.22%1+1)%1)>.45)||(ns<.10&&((z*.22%1+1)%1)>.45))?road*.32:0;
+    const field=parcelSample(x,z),scorch=craterMask(x,z);
+    const row=.5+.5*Math.cos(field.row*(field.kind==="crop"?1.52:1.15)*Math.PI*2);
+    const paint=(.25+.75*noise(x*2.7,z*2.7))*(1-scorch)* (Math.hypot(x,z)>6&&((ew<.10&&((x*.22%1+1)%1)>.45)||(ns<.10&&((z*.22%1+1)%1)>.45))?road*.32:0);
     const patch=noise(x*.24-9,z*.24+12),grassLight=clamp(.42+shade(0,x,z)*4.2+shade(0,x*3.88+4.2,z*3.88-1.7)*1.5,.46,1.70);
-    const asphalt=shade(2,x,z)*.28+shade(2,x*3.87-2.2,z*3.87+5.1)*.16;
+    const asphalt=shade(2,x,z)*.30+shade(2,x*3.87-2.2,z*3.87+5.1)*.20;
     const edge=clamp((dist-2.34)/1.03,0,1)*(.36+.64*noise(x*.83,z*.83));
     const wear=.74+.48*noise(x*.31,z*.31)+.17*noise(x*1.2,z*1.2);
     const rut=Math.exp(-Math.pow((dist-1.15)/.34,2))+Math.exp(-Math.pow((dist-2.35)/.30,2))*.7;
     const occlusion=1-groundContact(x,z)*.65;
+    const trackCenter=roadEW(x)+.89*clamp((x+23)/18,0,1)+.22*(x+5)*Math.exp(-Math.pow((x+5)/7,2));
+    const track=clamp(1-Math.abs(Math.abs(z-trackCenter)-1.2)/.4,0,1)*clamp((x+42)/10,0,1)*clamp((-4-x)/2,0,1)*(.35+.65*noise(x*3.4,z*3.4));
     for(let c=0;c<3;c++){
-      const grass=([.052,.085,.023][c]+[.040,.050,.014][c]*patch)*grassLight;
+      const grass=([.041,.060,.018][c]+[.041,.052,.014][c]*patch)*grassLight;
       const wood=(sample(1,x,z,c)*[.55,.65,.41][c])*.68+grass*.58*.32;
-      const roadCol=(([.022,.025,.025][c]+asphalt)*wear*(1-rut*.20))*(1-edge*.74)+[.066,.043,.027][c]*edge*.74;
+      let roadCol=(([.017,.018,.016][c]+asphalt)*wear*(1-rut*.20))*(1-edge*.74)+[.066,.043,.027][c]*edge*.74;
+      roadCol=roadCol*(1-track*.65)+[.085,.056,.031][c]*track*.65;
       const m=sample(3,x,z,c)*[.65,.55,.44][c],gr=sample(4,x,z,c)*[.56,.59,.56][c];
-      const col=((grass*weights[0]+wood*weights[1]+m*weights[3]+gr*weights[4])*macro+roadCol*weights[2])*occlusion;
+      let col=((grass*weights[0]+wood*weights[1]+m*weights[3]+gr*weights[4])*macro+roadCol*weights[2]);
+      if(field.weight){
+        const plow=(m*.8+[.016,.009,.005][c])*(.62+row*.63);
+        const stubble=([.100,.072,.032][c]+row*[.06,.061,.034][c])*(.72+grassLight*.34);
+        const crop=plow*(1-row)+[.047,.079,.022][c]*(.68+grassLight*.55)*row;
+        const fc=field.kind==='plow'?plow:field.kind==='stubble'?stubble:crop;
+        col=col*(1-field.weight*.94)+fc*macro*field.weight*.94;
+      }
+      col=(col*(1-scorch*.82)+[.027,.023,.016][c]*scorch*.82)*occlusion;
       rgb[(j*dim+i)*3+c]=Math.round(255*clamp(srgb(Math.max(0,col*(1-paint)+[.42,.40,.35][c]*paint)),0,1));
     }
   }
@@ -49,7 +62,9 @@ function bbox(array){const min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infi
 export async function exportScene(scene,camera,out){
   await fs.mkdir(path.join(out,'images'),{recursive:true});
   const groundPath=await bakeGround(out);
-  const doc={asset:{version:'2.0',generator:'Iron Theater V4.1 offline geometry inspector'},scene:0,scenes:[{nodes:[]}],nodes:[],meshes:[],materials:[],textures:[],images:[],samplers:[{wrapS:10497,wrapT:10497,magFilter:9729,minFilter:9987}],accessors:[],bufferViews:[],buffers:[{uri:'scene.bin',byteLength:0}],cameras:[],extensionsUsed:['KHR_texture_transform']};
+  const sky=scene.background?.image;
+  if(sky?.data)await sharp(sky.data,{raw:{width:sky.width,height:sky.height,channels:4}}).flip().png().toFile(path.join(out,'sky-preview.png'));
+  const doc={asset:{version:'2.0',generator:'Iron Theater V4.2 offline geometry inspector'},scene:0,scenes:[{nodes:[]}],nodes:[],meshes:[],materials:[],textures:[],images:[],samplers:[{wrapS:10497,wrapT:10497,magFilter:9729,minFilter:9987}],accessors:[],bufferViews:[],buffers:[{uri:'scene.bin',byteLength:0}],cameras:[],extensionsUsed:['KHR_texture_transform']};
   let cursor=0;const buffers=[],imageMap=new Map(),textureMap=new Map(),materialMap=new Map();
   function access(values,type,componentType,target,position=false){
     const src=Buffer.from(values.buffer,values.byteOffset,values.byteLength),pad=(4-cursor%4)%4;

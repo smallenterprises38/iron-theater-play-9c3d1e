@@ -41,3 +41,14 @@ export function projectContactShadow(contact, x, z, yaw, heightAt) {
   }
   pos.needsUpdate = true;
 }
+
+// Body and two track/wheel contact patches follow the local road surface.
+export function addVehicleContacts(scene,texture,x,z,yaw,rx,rz,heightAt,profile='desktop'){
+  const c=Math.cos(yaw),s=Math.sin(yaw),strength=profile==='mobile'?.92:1;
+  const specs=[[0,rx,rz,.52],[-rx*.62,rx*.36,rz*.88,.58],[rx*.62,rx*.36,rz*.88,.58]];
+  return specs.map(([offset,w,l,opacity])=>{
+    const contact=createContactShadow(texture,opacity*strength,w,l,6);
+    projectContactShadow(contact,x+offset*c,z-offset*s,yaw,heightAt);
+    scene.add(contact.mesh);return contact;
+  });
+}

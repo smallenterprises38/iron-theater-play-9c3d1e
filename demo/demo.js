@@ -10,11 +10,14 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { PROFILES, resolveQuality, renderPixelRatio, shadowMapSize, terrainAxis, particleSlot, makeRandom } from './render-quality.js';
 import { attachTerrainMaterial } from './terrain-material.js';
-import { SLICE, BUILDINGS, terrainHeight, roadEW, roadNS, roadDist, layerWeights, groundContact, hash, noise, fbm as terrainFbm, inBuilding, fieldMask } from './slice-layout.js';
+import { SLICE, BUILDINGS, terrainHeight, roadEW, roadNS, roadDist, layerWeights, groundContact, hash, noise, fbm as terrainFbm, inBuilding, fieldChannels } from './slice-layout.js';
 import { buildVillage, weatherArchitecture, damageVillageBuilding } from './village-buildings.js';
-import { buildWoodland, buildMeadow, makeGrassGeometry } from './village-vegetation.js';
+import { buildWoodland, buildMeadow } from './village-vegetation.js';
 import { calibrateVehicleMaterials, attachAbramsTurret, weaponMuzzle, captureRestPose, applyCoverPose } from './unit-presentation.js';
-import { makeContactTexture, createContactShadow, projectContactShadow } from './contact-shadow.js';
+import { makeContactTexture, createContactShadow, projectContactShadow, addVehicleContacts } from './contact-shadow.js';
+
+import { makeBattleSky, makeHorizonSmoke } from './atmosphere.js';
+import { buildBattlefieldDressing } from './battlefield-dressing.js';
 
 const wrap = document.getElementById('canvas-wrap');
 const loaderEl = document.getElementById('loader');
@@ -68,8 +71,9 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 wrap.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x9caab0);
-scene.fog = new THREE.FogExp2(0x9caab0, 0.00185);
+scene.background = makeBattleSky(qualityKey,seed);
+scene.backgroundIntensity=.92;
+scene.fog = new THREE.FogExp2(0xa2adb1, 0.0031);
 
 const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.25, 320);
 camera.position.set(-20.5, 22.0, 22.5);
@@ -258,15 +262,17 @@ async function buildTerrain() {
   const size = axis.length;
   const geo = new THREE.PlaneGeometry(SLICE.visualHalf*2, SLICE.visualHalf*2, size-1, size-1);
   geo.rotateX(-Math.PI/2);
-  const pos=geo.attributes.position, splat=new Float32Array(pos.count*4), contact=new Float32Array(pos.count);
+  const pos=geo.attributes.position, splat=new Float32Array(pos.count*4), contact=new Float32Array(pos.count), field=new Float32Array(pos.count*4);
   for(let i=0;i<pos.count;i++){
     const x=axis[i%size],z=axis[Math.floor(i/size)];
     pos.setXYZ(i,x,getTerrainHeight(x,z),z);
     splat.set(layerWeights(x,z),i*4);
+    field.set(fieldChannels(x,z),i*4);
     contact[i]=groundContact(x,z);
     geo.attributes.uv.setXY(i,(x+SLICE.visualHalf)/(SLICE.visualHalf*2),(z+SLICE.visualHalf)/(SLICE.visualHalf*2));
   }
   geo.setAttribute('aSplat', new THREE.BufferAttribute(splat, 4));
+  geo.setAttribute('aField',new THREE.BufferAttribute(field,4));
   geo.setAttribute('aGroundContact', new THREE.BufferAttribute(contact, 1));
   geo.computeVertexNormals();
 
@@ -363,61 +369,6 @@ function buildRoadCurbsAndPavements(stoneMat) {
   slabMesh.instanceMatrix.needsUpdate = true;
   slabMesh.castShadow = false; slabMesh.receiveShadow = true;
   scene.add(slabMesh);
-}
-
-// Dense GPU-instanced muted European grass tufts & roadside weeds (NEVER bright lime green, NEVER on asphalt)
-// Village construction and vegetation live in independent V4 modules.
-function addStoneWall(x1, z1, x2, z2, mat, height = 1.35) {
-  const len = Math.hypot(x2 - x1, z2 - z1);
-  const mx = (x1 + x2) / 2, mz = (z1 + z2) / 2;
-  const ang = Math.atan2(z2 - z1, x2 - x1);
-  const g = new THREE.Group();
-  const wall = new THREE.Mesh(new THREE.BoxGeometry(len, height, 0.38), mat);
-  wall.position.y = height / 2 - 0.12;
-  wall.castShadow = true; wall.receiveShadow = true;
-  g.add(wall);
-  const cap = new THREE.Mesh(new THREE.BoxGeometry(len + 0.08, 0.12, 0.48), mat);
-  cap.position.y = height - 0.08;
-  cap.castShadow = true; cap.receiveShadow = true;
-  g.add(cap);
-  // End stone pillars
-  for (const s of [-0.5, 0.5]) {
-    const pil = new THREE.Mesh(new THREE.BoxGeometry(0.52, height + 0.22, 0.52), mat);
-    pil.position.set(s * len, (height + 0.22) / 2 - 0.12, 0);
-    pil.castShadow = true; pil.receiveShadow = true;
-    g.add(pil);
-  }
-  g.position.set(mx, getTerrainHeight(mx, mz), mz);
-  g.rotation.y = -ang;
-  scene.add(g);
-}
-
-function addWoodenFence(x1, z1, x2, z2, woodMat) {
-  const len = Math.hypot(x2 - x1, z2 - z1);
-  const posts = Math.max(2, Math.round(len / 2.2) + 1);
-  const g = new THREE.Group();
-  for (let i = 0; i < posts; i++) {
-    const t = i / (posts - 1);
-    const px = THREE.MathUtils.lerp(x1, x2, t);
-    const pz = THREE.MathUtils.lerp(z1, z2, t);
-    const py = getTerrainHeight(px, pz);
-    const post = new THREE.Mesh(new THREE.BoxGeometry(0.11, 1.12, 0.11), woodMat);
-    post.position.set(px, py + 0.50, pz);
-    post.rotation.z = (hash2(px, pz) - 0.5) * 0.06;
-    post.castShadow = true; post.receiveShadow = true;
-    g.add(post);
-  }
-  const mx = (x1 + x2) / 2, mz = (z1 + z2) / 2;
-  const my = (getTerrainHeight(x1, z1) + getTerrainHeight(x2, z2)) * 0.5;
-  const ang = Math.atan2(z2 - z1, x2 - x1);
-  for (const ry of [0.36, 0.78]) {
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(len, 0.075, 0.045), woodMat);
-    rail.position.set(mx, my + ry, mz);
-    rail.rotation.y = -ang;
-    rail.castShadow = true; rail.receiveShadow = true;
-    g.add(rail);
-  }
-  scene.add(g);
 }
 
 // ============================================================================
@@ -748,13 +699,13 @@ function setCamera(name, instant = false) {
 // ============================================================================
 // 10. MAIN SCENE ASSEMBLY
 // ============================================================================
-let vfx, abramsRig, squadUnits = [], mixers = [], totalTriangles = 0;
+let ambientSmoke, vfx, abramsRig, squadUnits = [], mixers = [], totalTriangles = 0;
 let burningPos = new THREE.Vector3(9.4, 0.2, -6.5);
 let burningLight = null;
 let contactTexture = null;
 let ready = false;
 let villageRoots=[],villageMats=null;
-const visualStats={artRevision:"4.1",detailWidth:SLICE.half*2,landscapeWidth:SLICE.visualHalf*2,buildings:0,ruinedBuildings:0,treeCount:0,treeTriangles:0,grassTufts:0,turretParts:0};
+const visualStats={artRevision:"4.2",detailWidth:SLICE.half*2,landscapeWidth:SLICE.visualHalf*2,buildings:0,ruinedBuildings:0,treeCount:0,treeTriangles:0,grassTufts:0,turretParts:0};
 function addContact(x, z, yaw, rx, rz, opacity = Math.min(.64,quality.contactOpacity+.14)) {
   if (!contactTexture) contactTexture = makeContactTexture();
   const contact = createContactShadow(contactTexture, opacity, rx, rz);
@@ -810,6 +761,9 @@ async function init() {
     loadGLB('./assets/models/oak_tree.glb'),loadGLB('./demo/assets/ph_shrub_02.glb'),
     loadGLB('./demo/assets/v4_rock_lod.glb'),loadTex('./assets/textures/vfx_grass_card.png',true)
   ]);
+  ambientSmoke=makeHorizonSmoke(vfxScene,vfxSmoke,qualityKey,seed);
+  visualStats.distantSmokePuffs=ambientSmoke.count;
+  visualStats.skyWidth=scene.background.image.width;
   vfx=new CombatVFX({smoke:vfxSmoke,fire:vfxFire,flash:vfxFlash,crater:vfxCrater});
   const material=(map,normalMap,arm,color,roughness=.92,normalScale=.50)=>new THREE.MeshStandardMaterial({map,normalMap,roughnessMap:arm,aoMap:arm,color,roughness,metalness:0,normalScale:new THREE.Vector2(normalScale,normalScale),envMapIntensity:.35});
   const weatheredStoneMat=material(stoneD,stoneN,stoneA,0xbfb8a3,.95,.50);
@@ -836,16 +790,10 @@ async function init() {
   villageRoots=buildings;villageMats=villageMaterials;
   visualStats.buildings=buildings.length;visualStats.ruinedBuildings=buildings.filter(b=>b.userData.ruined).length;
   buildRoadCurbsAndPavements(material(paveD,paveN,paveA,0xbfbeb6,.98,.44));
-  visualStats.grassTufts=buildMeadow(scene,grassCardTex,qualityKey,seed);
-  // Distinct courtyards and paddocks, rather than fences encircling the entire crossroads.
-  addStoneWall(-19.1,-5.7,-10.0,-5.7,weatheredStoneMat,.82);
-  addStoneWall(-18.9,-6,-18.9,-15.0,weatheredStoneMat,.85);
-  addStoneWall(15.8,-5.8,24.5,-5.8,weatheredStoneMat,.77);
-  addWoodenFence(-25.8,6.8,-19.8,6.8,weatheredWoodMat);
-  addWoodenFence(7.8,16.0,23,16.0,weatheredWoodMat);
-  addWoodenFence(23,16.0,23,25.0,weatheredWoodMat);
-  addWoodenFence(-28,-7.2,-20.4,-7.2,weatheredWoodMat);
-  addStoneWall(-6.3,-24,-6.3,-14,weatheredStoneMat,.90);
+  Object.assign(visualStats,buildMeadow(scene,grassCardTex,qualityKey,seed));
+  const groundOccluders=[];
+  Object.assign(visualStats,buildBattlefieldDressing(scene,villageMaterials,qualityKey,seed,
+    (x,z,r,opacity)=>groundOccluders.push({x,z,r2:r*r,opacity})));
 
   // --------------------------------------------------------------------------
   // B. MODERN UTILITY POLES WITH SAGGING OVERHEAD WIRES (CRISP LONG SHADOWS!)
@@ -896,7 +844,9 @@ async function init() {
   abramsPivot.position.set(tankX,getTerrainHeight(tankX,tankZ)+.025,tankZ);
   abramsPivot.rotation.y=1.30;
   abramsPivot.quaternion.premultiply(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),getTerrainNormal(tankX,tankZ)));
-  scene.add(abramsPivot);addContact(tankX,tankZ,1.30,2.1,3.8,.33);
+  scene.add(abramsPivot);
+  if(!contactTexture)contactTexture=makeContactTexture();
+  visualStats.vehicleContactShadows=addVehicleContacts(vfxScene,contactTexture,tankX,tankZ,1.30,2.1,3.8,getTerrainHeight,qualityKey).length;
   const turretBase=turretPivot.position.clone();
   abramsRig={pivot:abramsPivot,chassis:tankChassis,turret:turretPivot,baseYaw:.62,recoil:0,pitchImpulse:0,rollImpulse:0,muzzleLocal,turretBase};
   turretPivot.rotation.y=abramsRig.baseYaw;
@@ -908,7 +858,7 @@ async function init() {
   mrap.position.set(mrapX, getTerrainHeight(mrapX, mrapZ) + 0.03, mrapZ);
   mrap.rotation.y = 0.22;
   scene.add(mrap);
-  addContact(mrapX, mrapZ, 0.22, 1.7, 3.1);
+  visualStats.vehicleContactShadows+=addVehicleContacts(vfxScene,contactTexture,mrapX,mrapZ,.22,1.7,3.1,getTerrainHeight,qualityKey).length;
 
   // --------------------------------------------------------------------------
   // D. MODERN NATO TACTICAL INFANTRY SQUAD (CC0 RIGGED SOLDIER + M4A1 CARBINE)
@@ -1104,7 +1054,6 @@ async function init() {
 
   // --------------------------------------------------------------------------
   // F. Original woodland: accurate trunk/branch dimensions, dense leaf cards.
-  const groundOccluders=[];
   Object.assign(visualStats,buildWoodland(scene,{oak:oakGltf.scene,barkD,barkN,qualityKey,seed,
     onGroundContact:(x,z,r,opacity)=>groundOccluders.push({x,z,r2:r*r,opacity})}));
   // Add a soft, static woodland contact term to the terrain grid. This remains
@@ -1142,17 +1091,6 @@ async function init() {
     const box=new THREE.Box3().setFromObject(wrap),center=box.getCenter(new THREE.Vector3());
     model.position.sub(new THREE.Vector3(center.x,box.min.y,center.z));wrap.scale.setScalar(sc);wrap.position.set(x,terrainHeight(x,z)-.025,z);wrap.rotation.y=x*.7;enableShadows(wrap,false,true,.4);scene.add(wrap);
   });
-  // Irrigation-side farm rows: low, staggered plants; leave access tracks.
-  const cropGeo=makeGrassGeometry(seed+31,6);
-  const cropMat=new THREE.MeshStandardMaterial({vertexColors:true,color:0xc2cb95,side:THREE.DoubleSide,roughness:1,emissive:0x1d3010,emissiveIntensity:.045,envMapIntensity:.18});
-  const cropTransforms=[],cropDummy=new THREE.Object3D();
-  for(let x=28;x<52;x+=qualityKey==='mobile'?2.4:1.25)for(let z=25;z<54;z+=qualityKey==='mobile'?1.9:1.05){
-    const px=x+(hash2(x,z)-.5)*.24,pz=z+(hash2(z,x)-.5)*.24;
-    if(fieldMask(px,pz)<.6)continue;
-    cropDummy.position.set(px,getTerrainHeight(px,pz),pz);cropDummy.rotation.set(0,hash2(px,pz)*Math.PI,0);cropDummy.scale.setScalar(.75+hash2(z,x)*.65);cropDummy.updateMatrix();cropTransforms.push(cropDummy.matrix.clone());
-  }
-  const cropBatch=new THREE.InstancedMesh(cropGeo,cropMat,cropTransforms.length);cropTransforms.forEach((m,i)=>cropBatch.setMatrixAt(i,m));cropBatch.instanceMatrix.needsUpdate=true;cropBatch.receiveShadow=true;scene.add(cropBatch);
-
   recalculateSceneTriangles();
   // Persistent smoke already rising from damaged facade when the scene opens.
   for(let i=0;i<9;i++){
@@ -1324,6 +1262,7 @@ function applyRifleGripPose(u, t) {
 
 function advanceDemo(dt) {
   elapsed += dt;
+  ambientSmoke?.update(elapsed);
   if (ready) {
     for (const m of mixers) m.update(dt);
 

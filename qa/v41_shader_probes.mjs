@@ -1,4 +1,4 @@
-// Expose exact V4.1 fragments to a standalone GLES3 syntax/link harness.
+// Expose exact V4.2 fragments to a standalone GLES3 syntax/link harness.
 // This is an additional compile check, NOT a Three/WebGL browser frame.
 import './local-three-loader.mjs';
 import { attachTerrainMaterial } from '../demo/terrain-material.js';
@@ -17,7 +17,7 @@ for(const [name,profile] of Object.entries(PROFILES)){
   mat.onBeforeCompile(shader);
   const [common,body]=shader.fragmentShader.replace(/#include <[^>]+>/g,'').split('/*IT_MAIN*/');
   probes.push({name:'terrain-'+name,
-    vertex:vert('out vec4 vSplat;out vec3 vWorldPos;out float vGroundContact;out vec3 vViewPosition;','vSplat=vec4(.8,.04,.05,.1);vWorldPos=vec3(x*3.0,0.,y*3.0);vGroundContact=.12;vViewPosition=vec3(x,1.,y);'),
+    vertex:vert('out vec4 vField;out vec4 vSplat;out vec3 vWorldPos;out float vGroundContact;out vec3 vViewPosition;','vField=vec4(.0,.4,.0,1.2);vSplat=vec4(.8,.04,.05,.1);vWorldPos=vec3(x*3.0,0.,y*3.0);vGroundContact=.12;vViewPosition=vec3(x,1.,y);'),
     fragment:start+common+'\nin vec3 vViewPosition;out vec4 fragColor;uniform mat4 viewMatrix;struct Reflected{vec3 indirectDiffuse;};\nvoid main(){vec4 diffuseColor=vec4(1.0);vec3 normal=vec3(0.,1.,0.);float roughnessFactor=.94;Reflected reflectedLight;reflectedLight.indirectDiffuse=vec3(1.0);\n'+body+'\nfragColor=vec4(diffuseColor.rgb*reflectedLight.indirectDiffuse+normal*.00001+roughnessFactor*.00001,1.0);}'});
 }
 for(const opt of [{roof:true},{plaster:true},{ground:true},{interior:true},{}]){
@@ -29,4 +29,12 @@ for(const opt of [{roof:true},{plaster:true},{ground:true},{interior:true},{}]){
     vertex:vert('out vec3 itBuildingPos;out vec3 vViewPosition;','itBuildingPos=vec3(x*3.0,y*3.0,0.0);vViewPosition=vec3(x,y,1.0);'),
     fragment:start+common+'\nin vec3 vViewPosition;out vec4 fragColor;\nvoid main(){vec4 diffuseColor=vec4(.4,.3,.2,1.);vec3 normal=vec3(0.,0.,1.);\n'+body+'\nfragColor=vec4(diffuseColor.rgb+normal*.00001,1.0);}'});
 }
+const {calibrateVehicleMaterials}=await import('../demo/unit-presentation.js');
+const root=new THREE.Group(),mesh=new THREE.Mesh(new THREE.BoxGeometry(2,2,4),new THREE.MeshStandardMaterial());root.add(mesh);calibrateVehicleMaterials(root);
+const shader={uniforms:{},vertexShader:'#include <common>\n#include <begin_vertex>',fragmentShader:'#include <common>\n/*IT_MAIN*/\n#include <color_fragment>'};
+mesh.material.onBeforeCompile(shader);
+const [common,body]=shader.fragmentShader.replace(/#include <[^>]+>/g,'').split('/*IT_MAIN*/');
+probes.push({name:'vehicle-local-grime',
+  vertex:vert('out vec3 itPartPosition;','itPartPosition=vec3(x,y,0.0);'),
+  fragment:start+common+'\nout vec4 fragColor;\nvoid main(){vec4 diffuseColor=vec4(.4,.3,.2,1.);\n'+body+'\nfragColor=diffuseColor;}'});
 process.stdout.write(JSON.stringify(probes));

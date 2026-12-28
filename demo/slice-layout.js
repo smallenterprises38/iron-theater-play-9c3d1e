@@ -11,7 +11,20 @@ export const BUILDINGS = Object.freeze([
   { id:'southeast-house',x:15.8,z:11.7,w:8.8,d:7.4,h:5.0,rise:2.2,yaw:Math.PI+0.07,type:'house',finish:'ochre',roof:'clay',door:true },
   { id:'shed',x:25.7,z:13.9,w:5.4,d:4.7,h:2.7,rise:1.2,yaw:Math.PI/2,type:'barn',finish:'stone',roof:'slate',door:true },
 ]);
-export const CRATERS=Object.freeze([[8.0,-5.2,1.65,0.43],[12.6,-2.5,1.35,0.33],[-10.4,2.9,1.2,0.26]]);
+// Visual craters only. Road impacts stay clear of initial vehicles and squad.
+export const CRATERS=Object.freeze([[8.0,-5.2,1.65,0.43],[12.6,-2.5,1.35,0.33],[-10.4,2.9,1.2,0.26],[-13.0,-1.35,1.25,.25],[15.4,1.4,1.15,.24],[-1.60,-10.9,1.10,.25]]);
+// Original plot plan, surveyed in local scene metres. Each yard/field has a
+// separate cultivar/soil colour, row direction and feathered boundary.
+export const PARCELS=Object.freeze([
+  {id:'north-field',x:-17.8,z:-35.0,hx:8.2,hz:11.0,yaw:.14,kind:'plow'},
+  {id:'east-harvest',x:20,z:-29.6,hx:9.6,hz:9.6,yaw:-.16,kind:'stubble'},
+  {id:'east-crops',x:43,z:14.5,hx:13.8,hz:8.6,yaw:.07,kind:'crop'},
+  {id:'south-field',x:37,z:37,hx:13,hz:11,yaw:-.19,kind:'plow'},
+  {id:'west-pasture',x:-23.5,z:29.0,hx:13,hz:8.1,yaw:.18,kind:'stubble'},
+  {id:'west-garden',x:-22.8,z:-12.5,hx:2.1,hz:4.2,yaw:.08,kind:'crop'},
+  {id:'south-garden',x:16.5,z:20.9,hx:4.3,hz:2.1,yaw:.10,kind:'crop'},
+  {id:'far-harvest',x:38,z:-55,hx:16,hz:10,yaw:.17,kind:'stubble'}
+]);
 export const roadEW=x=>Math.sin(x*.042)*1.15;
 export const roadNS=z=>Math.sin(z*.048)*1.05;
 export const roadDist=(x,z)=>Math.min(Math.abs(z-roadEW(x)),Math.abs(x-roadNS(z)));
@@ -24,7 +37,28 @@ export function inBuilding(x,z,padding=0){
 }
 export function courtyard(x,z){return BUILDINGS.some(b=>Math.abs(x-b.x)<b.w/2+1.3&&Math.abs(z-b.z)<b.d/2+1.3);}
 export function craterMask(x,z){let w=0;for(const [cx,cz,r] of CRATERS)w=Math.max(w,1-smooth(r*.5,r*1.65,Math.hypot(x-cx,z-cz)));return w;}
-export function fieldMask(x,z){return smooth(22,34,Math.hypot(x,z))*(1-smooth(5,11,roadDist(x,z))*.30)*(x>10&&z>12?1:x<-12&&z>14?.7:x>28&&z<-15?.86:0);}
+export function parcelSample(x,z){
+  // Row coordinate is measured in metres across the selected plot, not UVs.
+  let weight=0,kind=null,row=0,parcel=null;
+  const road=roadDist(x,z);
+  if(road<5.0)return {weight,kind,row,parcel};
+  for(const p of PARCELS){
+    if(Math.abs(x-p.x)>p.hx+p.hz*.24+1||Math.abs(z-p.z)>p.hz+p.hx*.24+1)continue;
+    if(inBuilding(x,z,.65))continue;
+    const c=Math.cos(p.yaw),s=Math.sin(p.yaw),dx=x-p.x,dz=z-p.z;
+    const u=dx*c-dz*s,v=dx*s+dz*c;
+    const jitter=(noise(x*.36,z*.36)-.5)*.8;
+    const edge=Math.min(p.hx-Math.abs(u),p.hz-Math.abs(v))+jitter;
+    const w=smooth(-.32,1.0,edge)*smooth(5.0,6.1,road);
+    if(w>weight){weight=w;kind=p.kind;row=u;parcel=p.id;}
+  }
+  return {weight,kind,row,parcel};
+}
+export function fieldChannels(x,z){
+  const f=parcelSample(x,z);
+  return [f.kind==='plow'?f.weight:0,f.kind==='stubble'?f.weight:0,f.kind==='crop'?f.weight:0,f.row];
+}
+export function fieldMask(x,z){return parcelSample(x,z).weight;}
 // Shared broad vegetation/field masks. These are visual only; no simulation map change.
 export function woodlandCover(x,z){
   const n=fbm(x*.075+5,z*.075-11);
@@ -63,11 +97,13 @@ export function terrainHeight(x,z){
 }
 export function layerWeights(x,z){
   const r=roadDist(x,z), c=craterMask(x,z), n=fbm(x*.22,z*.22);
-  const asphalt=(1-smooth(3.13,3.54,r+(n-.5)*.16))*(1-c*.74);
-  const shoulder=smooth(3.15,3.50,r)*(1-smooth(4.5,5.25,r));
+  const edgeJitter=(noise(x*.65,z*.65)-.5)*.42+(n-.5)*.22;
+  const asphalt=(1-smooth(3.02,3.68,r+edgeJitter))*(1-c*.74);
+  const shoulder=smooth(3.05,3.54,r+edgeJitter)*(1-smooth(4.2,5.7,r+edgeJitter*.9))*(.49+.46*n);
   const court=courtyard(x,z)? .60:0;
-  const grassland=fieldMask(x,z);
-  const mud=Math.min(1,c*.92+grassland*(.35+.24*Math.sin((x*.77+z*.08)+n*.7))+smooth(4.1,4.8,r)*(1-smooth(5.2,6.1,r))*.35);
+  const f=parcelSample(x,z);
+  const grassland=f.weight;
+  const mud=Math.min(1,c*.92+grassland*(f.kind==='plow'?.82:f.kind==='stubble'?.46:.30)+smooth(4.1,4.8,r)*(1-smooth(5.2,6.1,r))*.35);
   const woodland=woodlandCover(x,z)*(.60+.38*n);
   return [Math.max(0,asphalt),Math.max(0,mud),Math.max(0,woodland),Math.min(1,shoulder*.9+court)];
 }
