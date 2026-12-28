@@ -1,694 +1,479 @@
-// src/sim.js — Autonomous Living War Simulation, Unit Tactical AI, Bridge Pathing & Operational Theater AI
-(function(G) {
-  'use strict';
+import * as THREE from 'three';
+import { getHeight, getRiverX, getRiverHalfWidth, BRIDGES, HALF_WORLD, isInWater } from './terrain.js';
 
-  function createSimulation(scene, world, effects, audio, onLog) {
-    const T = G.Terrain;
-    const U3D = G.Units3D;
-    const units = [];
-    let nextId = 1;
-    let battleTime = 0;
-    let doctrine = 'balanced'; // aggressive | balanced | defensive
+export const SECTORS = [
+  { id: 'west',    name: 'West Town',       x: -44, z: -2,  owner: 'ally',  capture: 100 },
+  { id: 'bridge',  name: 'Viaduct',         x:  -2, z: -4.9, owner: 'neutral', capture: 0 },
+  { id: 'square',  name: 'Kestrel',         x:  34, z: -4.5, owner: 'enemy', capture: -100 },
+  { id: 'north',   name: 'North Br.',       x:  -6, z: -56.0, owner: 'neutral', capture: 0 },
+  { id: 'ridge',   name: 'East Ridge',      x:  58, z: -48, owner: 'enemy', capture: -100 },
+];
 
-    const stats = {
-      blueKills: 0,
-      redKills: 0,
-      blueLogistics: 60,
-      redLogistics: 60,
-      shotsFired: 0,
-      artillerySalvos: 0,
-      ordersIssued: 0
+const UNIT_STATS = {
+  infantry: { name: 'Rifleman',       hp: 85,  speed: 5.4, range: 34, fireRate: 1.05, dmg: 12, splash: 0,   heavy: false, radius: 0.7 },
+  recon:    { name: 'Cougar MRAP',    hp: 210, speed: 9.2, range: 44, fireRate: 0.65, dmg: 18, splash: 0,   heavy: false, radius: 2.5 },
+  ifv:      { name: 'Bradley IFV',    hp: 340, speed: 7.4, range: 52, fireRate: 0.55, dmg: 26, splash: 2.2, heavy: false, radius: 2.8 },
+  mbt:      { name: 'Main Battle Tank', hp: 560, speed: 6.2, range: 64, fireRate: 2.8,  dmg: 95, splash: 4.2, heavy: true,  radius: 3.3 },
+  spg:      { name: '155mm Howitzer', hp: 280, speed: 5.0, range: 98, fireRate: 5.2,  dmg: 130, splash: 8.5, heavy: true, radius: 3.3 },
+};
+
+function angleLerp(cur, target, t) {
+  let d = target - cur;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return cur + d * Math.min(1, t);
+}
+
+export class BattlefieldSim {
+  constructor(scene, visualFactory, buildings, vfx, audio, onFeed) {
+    this.scene = scene;
+    this.visualFactory = visualFactory;
+    this.buildings = buildings;
+    this.vfx = vfx;
+    this.audio = audio;
+    this.onFeed = onFeed || (() => {});
+
+    this.units = [];
+    this.wrecks = [];
+    this.nextId = 1;
+    this.time = 0;
+    this.doctrine = 'balanced'; // 'aggressive' | 'balanced' | 'defensive'
+    this.activeOrder = null;
+    this.artyCooldown = 0;
+    this.reservesCooldown = 0;
+    this.reinforceTimer = 4.0;
+    this.selectedUnit = null;
+
+    this.sectors = SECTORS.map(s => ({ ...s }));
+    this._buildSectorFlags();
+    this._spawnInitialForces();
+  }
+
+  _buildSectorFlags() {
+    this.flagGroup = new THREE.Group();
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x3b3833, roughness: 0.7, metalness: 0.5 });
+    for (const s of this.sectors) {
+      const g = new THREE.Group();
+      const y = getHeight(s.x, s.z);
+      g.position.set(s.x, y, s.z);
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 6.2, 8), poleMat);
+      pole.position.y = 3.1;
+      pole.castShadow = true;
+      g.add(pole);
+      const fMat = new THREE.MeshStandardMaterial({ color: 0x8e8772, roughness: 0.85, side: THREE.DoubleSide });
+      const flag = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 1.15), fMat);
+      flag.position.set(1.05, 5.4, 0);
+      flag.castShadow = true;
+      g.add(flag);
+      s._flagMat = fMat;
+      s._flagMesh = flag;
+      this.flagGroup.add(g);
+    }
+    this.scene.add(this.flagGroup);
+  }
+
+  spawnUnit(kind, faction, x, z, squadId = 0) {
+    const st = UNIT_STATS[kind];
+    const u = {
+      id: this.nextId++,
+      kind,
+      name: st.name,
+      faction,
+      squadId,
+      x, z,
+      vx: 0, vz: 0,
+      yaw: faction === 'ally' ? Math.PI * 0.5 : -Math.PI * 0.5,
+      turretYaw: faction === 'ally' ? Math.PI * 0.5 : -Math.PI * 0.5,
+      hp: st.hp,
+      maxHp: st.hp,
+      speed: st.speed,
+      range: st.range,
+      fireRate: st.fireRate,
+      dmg: st.dmg,
+      splash: st.splash,
+      heavy: st.heavy,
+      radius: st.radius,
+      cooldown: Math.random() * st.fireRate,
+      targetPos: null,
+      targetUnit: null,
+      inCombat: false,
+      dead: false,
+      deadTime: 0,
+      orderMode: null,
+      smokeTimer: 0,
+      vis: null,
     };
+    u.vis = this.visualFactory.createUnitVisual(u);
+    this.visualFactory.updateUnitVisual(u, 0.016);
+    this.units.push(u);
+    return u;
+  }
 
-    // Active player Commander tactical orders
-    const playerOrders = []; // { id, kind, x, z, radius, timer }
-
-    function logEvent(msg) {
-      if (onLog) onLog(msg);
+  spawnSquad(faction, cx, cz, count = 4) {
+    const sid = this.nextId;
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2 + 0.4;
+      const r = 1.9 + (i % 2) * 0.8;
+      this.spawnUnit('infantry', faction, cx + Math.cos(ang) * r, cz + Math.sin(ang) * r, sid);
     }
+  }
 
-    function spawnUnit(faction, type, x, z) {
-      const def = U3D.UNIT_DEFS[type];
-      const clampedX = Math.max(-T.HALF_W + 10, Math.min(T.HALF_W - 10, x));
-      const clampedZ = Math.max(-T.HALF_H + 10, Math.min(T.HALF_H - 10, z));
-      const unit = {
-        id: nextId++,
-        faction,
-        type,
-        name: def.name,
-        short: def.short,
-        category: def.category,
-        x: clampedX,
-        z: clampedZ,
-        heading: faction === 'blue' ? Math.PI / 2 : -Math.PI / 2,
-        turretHeading: faction === 'blue' ? Math.PI / 2 : -Math.PI / 2,
-        hp: def.hp,
-        maxHp: def.hp,
-        morale: 100,
-        suppression: 0,
-        ammo: 100,
-        curSpeed: 0,
-        reloadTimer: Math.random() * 0.8,
-        recoil: 0,
-        dustTimer: 0,
-        kills: 0,
-        state: 'ADVANCE', // PATROL | SCOUT | ADVANCE | ENGAGE | TAKE_COVER | FLANK | SUPPRESSED | RETREAT | REGROUP | ARTY_FIRE
-        inCover: false,
-        coverBonus: 0,
-        target: null,
-        moveGoal: null,
-        waypoint: null,
-        orderTag: null,
-        orderTimer: 0,
-        flankSide: Math.random() < 0.5 ? -1 : 1,
-        aiTimer: Math.random() * 0.4,
-        selected: false,
-        dead: false
-      };
-      unit.vis = U3D.createUnitVisual(unit, scene);
-      U3D.updateUnitVisual(unit, 0.016, 0);
-      units.push(unit);
-      return unit;
-    }
+  _spawnInitialForces() {
+    // ALLIED NATO FORCE (West side pushing toward Central Viaduct & North Bridge)
+    this.spawnUnit('mbt',   'ally', -16, -0.5); // Tank rolling onto Central Viaduct approach!
+    this.spawnUnit('ifv',   'ally', -28,  5.5);
+    this.spawnUnit('recon', 'ally', -32, -48);
+    this.spawnUnit('spg',   'ally', -64,  10);
+    this.spawnSquad('ally', -21, -6.5, 4);      // Kestrel West infantry in cover near Town Hall
+    this.spawnSquad('ally', -19,  7.5, 4);      // Viaduct south infantry
+    this.spawnSquad('ally', -22, -48, 4);       // North Bridge infantry
 
-    // Deploy initial living war across all 3 theater lanes (NO idle units — action starts immediately!)
-    function deployInitialArmies() {
-      // Blue Coalition initial theater deployment (22 formations)
-      const blueSetup = [
-        // Central Kestrel Town & Viaduct engagement
-        ['infantry', -34, 2], ['infantry', -28, 12], ['at_team', -38, -6],
-        ['mbt', -48, 5], ['ifv', -42, -3], ['recon', -18, 2],
-        // Northern Pine Ridge -> Iron Bridge lane
-        ['infantry', -78, -74], ['infantry', -44, -80], ['at_team', -62, -78],
-        ['mbt', -58, -82], ['ifv', -72, -70], ['recon', -28, -82],
-        // Southern Supply Depot -> East Crossing lane
-        ['infantry', -78, 68], ['infantry', -46, 80], ['mbt', -60, 76],
-        ['ifv', -74, 78], ['recon', -30, 82],
-        // Rear Artillery & Reserves
-        ['spg', -138, -28], ['spg', -136, 32],
-        ['mbt', -126, 0], ['ifv', -118, -16], ['infantry', -112, 16]
-      ];
-      for (const s of blueSetup) spawnUnit('blue', s[0], s[1], s[2]);
+    // OPPOSING FORCE (East side contesting Central Viaduct, Kestrel East & North Bridge)
+    this.spawnUnit('mbt',   'enemy',  16,  1.2); // Opposing MBT contesting Viaduct!
+    this.spawnUnit('ifv',   'enemy',  28, -5.0);
+    this.spawnUnit('recon', 'enemy',  26, -51);
+    this.spawnUnit('spg',   'enemy',  66, -12);
+    this.spawnSquad('enemy',  18, -6.5, 4);     // Bridgehead Manor defenders
+    this.spawnSquad('enemy',  19,  7.5, 4);     // East Depot defenders
+    this.spawnSquad('enemy',  18, -48, 4);      // North Bridge defenders
+  }
 
-      // Red Syndicate initial theater deployment (22 formations)
-      const redSetup = [
-        // Central Kestrel Viaduct East approach
-        ['infantry', 18, 4], ['infantry', 34, 12], ['at_team', 38, -6],
-        ['mbt', 44, 5], ['ifv', 36, -3], ['recon', 14, 3],
-        // Northern Crossroads Alpha -> Iron Bridge lane
-        ['infantry', 56, -58], ['infantry', 36, -80], ['at_team', 50, -76],
-        ['mbt', 58, -74], ['ifv', 46, -68], ['recon', 26, -82],
-        // Southern Hill 204 -> East Crossing lane
-        ['infantry', 68, 72], ['infantry', 42, 82], ['mbt', 58, 78],
-        ['ifv', 52, 68], ['recon', 26, 84],
-        // Rear Artillery & Reserves
-        ['spg', 138, -30], ['spg', 136, 34],
-        ['mbt', 126, 0], ['ifv', 118, 18], ['infantry', 112, -16]
-      ];
-      for (const s of redSetup) spawnUnit('red', s[0], s[1], s[2]);
-    }
-
-    // Bridge-aware waypoint selector so units crossing the river always use one of the 3 bridges
-    function computeBridgeWaypoint(ux, uz, gx, gz) {
-      const rU = T.riverCenterX(uz);
-      const rG = T.riverCenterX(gz);
-      const sideU = ux < rU ? -1 : 1;
-      const sideG = gx < rG ? -1 : 1;
-      if (sideU === sideG) return { x: gx, z: gz };
-
-      // Find nearest bridge to midpoint
-      let best = T.BRIDGES[1];
-      let bestScore = Infinity;
-      for (let i = 0; i < T.BRIDGES.length; i++) {
-        const b = T.BRIDGES[i];
-        const d = Math.hypot(ux - b.x, uz - b.z) + Math.hypot(gx - b.x, gz - b.z);
-        if (d < bestScore) { bestScore = d; best = b; }
-      }
-      // If we haven't reached bridge approach on our side yet, aim for bridge center
-      if (Math.hypot(ux - best.x, uz - best.z) > 12) {
-        return { x: best.x, z: best.z };
-      }
-      // Cross straight across the bridge exit
-      return { x: best.x + sideG * 22, z: best.z };
-    }
-
-    // Find nearest cover spot for infantry near (x, z)
-    function findNearestCover(x, z, maxDist) {
-      let best = null, bestD = maxDist;
-      for (let i = 0; i < world.coverSpots.length; i++) {
-        const c = world.coverSpots[i];
-        const d = Math.hypot(c.x - x, c.z - z);
-        if (d < bestD) { bestD = d; best = c; }
-      }
-      return best;
-    }
-
-    // Choose autonomous operational objective for a unit without a direct Commander order
-    function pickOperationalObjective(u) {
-      const isBlue = u.faction === 'blue';
-      const objs = world.objectives;
-      let best = null;
-      let bestScore = -Infinity;
-
-      for (let i = 0; i < objs.length; i++) {
-        const o = objs[i];
-        if (o.kind === 'hq' && o.owner === u.faction) continue;
-        const d = Math.hypot(o.x - u.x, o.z - u.z);
-        let score = -d * 0.45 + o.supply * 18;
-
-        if (o.owner !== u.faction) {
-          score += o.owner === 'neutral' ? 68 : 54;
-          if (isBlue && doctrine === 'aggressive') score += 32;
-          if (isBlue && doctrine === 'defensive') score -= 35;
-        } else {
-          if (o.contested) score += 85; // Rush to reinforce contested friendly objectives!
-          else if (isBlue && doctrine === 'defensive') score += 45;
-          else score += 10;
-        }
-        // Slight lane preference so units spread naturally across north, center, south
-        score -= Math.abs(o.z - u.z) * 0.35;
-        if (u.type === 'spg') {
-          // Artillery prefers staying behind friendly frontline objectives
-          if (o.owner === u.faction) score += 60;
-          else score -= 90;
-        }
-        if (score > bestScore) { bestScore = score; best = o; }
-      }
-      if (!best) return { x: 0, z: 0 };
-      const ang = (u.id * 2.39996) % (Math.PI * 2);
-      const spread = u.type === 'spg' ? 24 : 11;
-      return {
-        x: best.x + Math.cos(ang) * spread + (u.type === 'spg' ? (isBlue ? -28 : 28) : 0),
-        z: best.z + Math.sin(ang) * spread
-      };
-    }
-
-    // Apply damage with armor penetration, directional frontal armor & cover mitigation
-    function applyDamage(target, rawDmg, ap, attackerX, attackerZ, isSplash) {
-      if (target.dead) return;
-      const def = U3D.UNIT_DEFS[target.type];
-      let dmg = rawDmg;
-
-      // Armor calculation for vehicles
-      if (def.armor > 0 && !isSplash) {
-        // Check if hit from front arc (strongest armor on tanks!)
-        const toAtk = Math.atan2(attackerX - target.x, attackerZ - target.z);
-        let diff = Math.abs(toAtk - target.heading);
-        while (diff > Math.PI) diff = Math.abs(diff - Math.PI * 2);
-        const effArmor = diff < 0.7 ? def.armor * 1.15 : def.armor * 0.58; // Flanking hurts tanks!
-        const penRatio = Math.max(0.18, Math.min(1.15, (ap + 0.15) / (effArmor + 0.2)));
-        dmg *= penRatio;
-      }
-
-      // Cover & elevation defense for infantry
-      if (target.category === 'infantry' && target.inCover) {
-        dmg *= (1 - target.coverBonus * 0.65);
-      }
-
-      target.hp -= dmg;
-      target.suppression = Math.min(100, target.suppression + dmg * (target.category === 'infantry' ? 1.1 : 0.4));
-      target.morale = Math.max(0, target.morale - dmg * 0.48);
-
-      if (target.hp <= 0) {
-        target.hp = 0;
-        target.dead = true;
-        if (target.faction === 'blue') stats.redKills++;
-        else stats.blueKills++;
-
-        const ty = T.getWalkableHeight(target.x, target.z);
-        if (target.category !== 'infantry') {
-          effects.spawnExplosion(target.x, ty, target.z, target.type === 'mbt' ? 1.55 : 1.2);
-          if (audio) audio.playExplosion(1.0);
-          const wreckMesh = U3D.makeWreck(target);
-          if (wreckMesh) effects.addWreck(wreckMesh, target.x, ty, target.z);
-        } else {
-          effects.spawnExplosion(target.x, ty, target.z, 0.55);
-          scene.remove(target.vis.root);
-        }
-      }
-    }
-
-    // Fire weapon from attacker -> target or ground coordinates
-    function fireWeapon(u, tx, tz, targetUnit) {
-      const def = U3D.UNIT_DEFS[u.type];
-      const uy = T.getWalkableHeight(u.x, u.z);
-      const ty = T.getWalkableHeight(tx, tz);
-      const muzzleY = uy + (u.category === 'infantry' ? 1.35 : 2.35);
-      const dirX = Math.sin(u.turretHeading);
-      const dirZ = Math.cos(u.turretHeading);
-      const mx = u.x + dirX * (u.category === 'infantry' ? 1.1 : 3.4);
-      const mz = u.z + dirZ * (u.category === 'infantry' ? 1.1 : 3.4);
-
-      u.recoil = 1.0;
-      stats.shotsFired++;
-
-      if (u.vis && u.vis.soldiers) {
-        for (const s of u.vis.soldiers) if (s.alive) s.recoil = 1.0;
-      }
-
-      const kind = u.type === 'spg' ? 'arty' :
-                   u.type === 'mbt' ? 'tank' :
-                   u.type === 'at_team' ? 'at' :
-                   u.type === 'ifv' ? 'autocannon' : 'rifle';
-
-      const scatter = kind === 'arty' ? 10.5 : (u.suppression > 50 ? 3.8 : 1.4);
-      const aimX = tx + (Math.random() - 0.5) * scatter;
-      const aimZ = tz + (Math.random() - 0.5) * scatter;
-
-      effects.spawnMuzzleFlash(mx, muzzleY, mz, dirX, dirZ, kind === 'tank' || kind === 'arty' ? 1.3 : 0.6);
-      if (audio) audio.playShot(kind);
-
-      effects.spawnProjectile({
-        kind,
-        faction: u.faction,
-        x: mx, y: muzzleY, z: mz,
-        tx: aimX, ty: ty + 0.8, tz: aimZ,
-        onImpact: (ix, iy, iz) => {
-          if (kind === 'arty' || kind === 'tank' || kind === 'at') {
-            effects.spawnExplosion(ix, iy, iz, kind === 'arty' ? 1.65 : kind === 'tank' ? 1.1 : 0.9);
-            if (audio && kind === 'arty') audio.playExplosion(1.1);
-            // Damage nearby buildings!
-            const blastR = kind === 'arty' ? 14 : 6.5;
-            for (let b = 0; b < world.buildings.length; b++) {
-              const bld = world.buildings[b];
-              if (Math.hypot(bld.x - ix, bld.z - iz) < bld.radius + blastR) {
-                world.damageBuilding(bld, kind === 'arty' ? 58 : 34);
-              }
-            }
-            // Splash damage for artillery
-            if (kind === 'arty') {
-              for (let j = 0; j < units.length; j++) {
-                const other = units[j];
-                if (other.dead) continue;
-                const d = Math.hypot(other.x - ix, other.z - iz);
-                if (d < 15) {
-                  const falloff = 1 - d / 15;
-                  applyDamage(other, def.dmg * falloff * 1.15, def.ap, u.x, u.z, true);
-                  if (other.dead && other.faction !== u.faction) u.kills++;
-                }
-              }
-              return;
-            }
-          }
-          if (targetUnit && !targetUnit.dead) {
-            const missDist = Math.hypot(targetUnit.x - ix, targetUnit.z - iz);
-            if (missDist < 8.5) {
-              applyDamage(targetUnit, def.dmg, def.ap, u.x, u.z, false);
-              if (targetUnit.dead) u.kills++;
-            }
-          }
-        }
-      });
-    }
-
-    // Issue Player Commander Order (Assault, Defend, Recon, Arty Strike, Reserves, Retreat)
-    function issueCommanderOrder(kind, wx, wz) {
-      stats.ordersIssued++;
-      if (audio) audio.playRadioClick();
-
-      if (kind === 'arty') {
-        stats.artillerySalvos++;
-        effects.addOrderVisual('arty', wx, wz);
-        let fired = 0;
-        for (let i = 0; i < units.length; i++) {
-          const u = units[i];
-          if (!u.dead && u.faction === 'blue' && u.type === 'spg') {
-            u.state = 'ARTY_FIRE';
-            u.turretHeading = Math.atan2(wx - u.x, wz - u.z);
-            // Fire a 3-round staggered barrage!
-            for (let s = 0; s < 3; s++) {
-              setTimeout(() => {
-                if (!u.dead) fireWeapon(u, wx + (Math.random() - 0.5) * 14, wz + (Math.random() - 0.5) * 14, null);
-              }, s * 420);
-            }
-            fired++;
-          }
-        }
-        // Off-map heavy battery fallback if SPGs are busy/destroyed
-        if (fired === 0) {
-          for (let s = 0; s < 4; s++) {
-            setTimeout(() => {
-              const tx = wx + (Math.random() - 0.5) * 18;
-              const tz = wz + (Math.random() - 0.5) * 18;
-              effects.spawnProjectile({
-                kind: 'arty', faction: 'blue',
-                x: -195, y: 18, z: tz * 0.4,
-                tx, ty: T.getWalkableHeight(tx, tz) + 0.5, tz,
-                onImpact: (ix, iy, iz) => {
-                  effects.spawnExplosion(ix, iy, iz, 1.7);
-                  for (const bld of world.buildings) {
-                    if (Math.hypot(bld.x - ix, bld.z - iz) < bld.radius + 14) world.damageBuilding(bld, 65);
-                  }
-                  for (const other of units) {
-                    if (!other.dead && Math.hypot(other.x - ix, other.z - iz) < 16) {
-                      applyDamage(other, 55, 0.8, -195, 0, true);
-                    }
-                  }
-                }
-              });
-            }, s * 360);
-          }
-        }
-        logEvent('Fire Mission: 155mm artillery salvo inbound on sector (' + Math.round(wx) + ', ' + Math.round(wz) + ')');
+  issueOrder(order, wx, wz) {
+    if (order === 'arty') {
+      if (this.artyCooldown > 0) {
+        this.onFeed('Artillery battery reloading...', 'ally');
         return;
       }
+      this.artyCooldown = 14;
+      this.onFeed('155mm Fire Mission inbound!', 'ally');
+      for (let i = 0; i < 4; i++) {
+        setTimeout(() => {
+          const sx = wx + (Math.random() - 0.5) * 14;
+          const sz = wz + (Math.random() - 0.5) * 14;
+          this.detonateShell(sx, sz, 115, 9.0, 1.55);
+        }, 450 + i * 380);
+      }
+      return;
+    }
 
-      if (kind === 'reserves') {
-        effects.addOrderVisual('assault', wx, wz, -168, 0);
-        const squadTypes = ['mbt', 'ifv', 'infantry'];
-        for (let i = 0; i < squadTypes.length; i++) {
-          const nu = spawnUnit('blue', squadTypes[i], -168 + (Math.random() - 0.5) * 14, (i - 1) * 11);
-          nu.moveGoal = { x: wx + (i - 1) * 9, z: wz + (Math.random() - 0.5) * 8 };
-          nu.orderTag = 'assault';
-          nu.orderTimer = 40;
-          nu.state = 'ADVANCE';
-        }
-        logEvent('Reserves Committed: Armored Spearhead deploying from West HQ');
+    if (order === 'reserves') {
+      if (this.reservesCooldown > 0) {
+        this.onFeed('Reserves staging — stand by...', 'ally');
         return;
       }
-
-      // Assign nearest available Blue formations to execute Assault / Defend / Recon / Retreat
-      const candidates = units
-        .filter(u => !u.dead && u.faction === 'blue' && u.type !== 'spg')
-        .sort((a, b) => Math.hypot(a.x - wx, a.z - wz) - Math.hypot(b.x - wx, b.z - wz));
-
-      const count = kind === 'recon' ? 3 : kind === 'retreat' ? 5 : 6;
-      let assigned = 0;
-      let avgX = 0, avgZ = 0;
-
-      for (let i = 0; i < candidates.length && assigned < count; i++) {
-        const u = candidates[i];
-        if (kind === 'recon' && u.type !== 'recon' && u.type !== 'infantry' && assigned > 0) continue;
-        const ang = (assigned / count) * Math.PI * 2;
-        const r = kind === 'defend' ? 12 : 9;
-        if (kind === 'retreat') {
-          u.moveGoal = { x: Math.max(-165, u.x - 48), z: u.z * 0.7 };
-          u.state = 'RETREAT';
-          u.orderTag = 'retreat';
-          u.orderTimer = 18;
-        } else {
-          u.moveGoal = { x: wx + Math.cos(ang) * r, z: wz + Math.sin(ang) * r };
-          u.orderTag = kind;
-          u.orderTimer = 36;
-          u.state = kind === 'recon' ? 'SCOUT' : 'ADVANCE';
-        }
-        avgX += u.x; avgZ += u.z;
-        assigned++;
-      }
-
-      if (assigned > 0) {
-        effects.addOrderVisual(kind, wx, wz, avgX / assigned, avgZ / assigned);
-        const label = kind === 'assault' ? 'Assault Order' : kind === 'defend' ? 'Defensive Line' : kind === 'recon' ? 'Recon Patrol' : 'Tactical Fallback';
-        logEvent(label + ': ' + assigned + ' Blue formations responding');
-      }
+      this.reservesCooldown = 18;
+      this.spawnUnit('mbt', 'ally', -84, (Math.random() - 0.5) * 14);
+      this.spawnSquad('ally', -80, (Math.random() - 0.5) * 20, 4);
+      this.onFeed('Allied armored reserves entering from West!', 'ally');
+      return;
     }
 
-    // Main simulation step
-    function step(dt) {
-      battleTime += dt;
-
-      // Update Objective Capture & Logistics Generation
-      let blueSupply = 2, redSupply = 2;
-      for (let i = 0; i < world.objectives.length; i++) {
-        const o = world.objectives[i];
-        let bluePow = 0, redPow = 0;
-        for (let j = 0; j < units.length; j++) {
-          const u = units[j];
-          if (u.dead) continue;
-          if (Math.hypot(u.x - o.x, u.z - o.z) <= o.radius + 4) {
-            const pow = U3D.UNIT_DEFS[u.type].capPower;
-            if (u.faction === 'blue') bluePow += pow;
-            else redPow += pow;
-          }
-        }
-        o.contested = bluePow > 0 && redPow > 0;
-        if (bluePow > redPow) {
-          o.capture = Math.min(100, o.capture + (bluePow - redPow) * dt * 4.5);
-        } else if (redPow > bluePow) {
-          o.capture = Math.max(-100, o.capture - (redPow - bluePow) * dt * 4.5);
-        }
-        const prevOwner = o.owner;
-        if (o.capture >= 65) o.owner = 'blue';
-        else if (o.capture <= -65) o.owner = 'red';
-        else if (Math.abs(o.capture) < 20) o.owner = 'neutral';
-
-        if (prevOwner !== o.owner && o.owner !== 'neutral') {
-          logEvent(o.name + ' captured by ' + (o.owner === 'blue' ? 'Blue Coalition' : 'Red Syndicate'));
-        }
-        if (o.owner === 'blue') blueSupply += o.supply;
-        if (o.owner === 'red') redSupply += o.supply;
-      }
-
-      // Organic Continuous Reinforcement (NO artificial wave timers!)
-      stats.blueLogistics += blueSupply * dt * 0.65;
-      stats.redLogistics += redSupply * dt * 0.65;
-      const blueCount = units.filter(u => !u.dead && u.faction === 'blue').length;
-      const redCount = units.filter(u => !u.dead && u.faction === 'red').length;
-      const pool = ['infantry', 'infantry', 'at_team', 'recon', 'ifv', 'mbt', 'spg'];
-
-      if (blueCount < 25 && stats.blueLogistics >= 46) {
-        const pick = pool[Math.floor(Math.random() * pool.length)];
-        const cost = U3D.UNIT_DEFS[pick].cost;
-        if (stats.blueLogistics >= cost) {
-          stats.blueLogistics -= cost;
-          spawnUnit('blue', pick, -168 + (Math.random() - 0.5) * 16, (Math.random() - 0.5) * 44);
+    if (order === 'retreat') {
+      for (const u of this.units) {
+        if (!u.dead && u.faction === 'ally') {
+          u.orderMode = 'retreat';
+          u.targetPos = { x: -62 + (Math.random() - 0.5) * 16, z: (Math.random() - 0.5) * 32 };
         }
       }
-      if (redCount < 25 && stats.redLogistics >= 46) {
-        const pick = pool[Math.floor(Math.random() * pool.length)];
-        const cost = U3D.UNIT_DEFS[pick].cost;
-        if (stats.redLogistics >= cost) {
-          stats.redLogistics -= cost;
-          spawnUnit('red', pick, 168 + (Math.random() - 0.5) * 16, (Math.random() - 0.5) * 44);
-        }
-      }
-
-      // Update Every Autonomous Formation
-      for (let i = 0; i < units.length; i++) {
-        const u = units[i];
-        if (u.dead) continue;
-        const def = U3D.UNIT_DEFS[u.type];
-
-        // Passive recovery
-        u.suppression = Math.max(0, u.suppression - dt * 11);
-        if (u.state === 'REGROUP' || u.suppression < 15) {
-          u.morale = Math.min(100, u.morale + dt * 4.5);
-        }
-        if (u.orderTimer > 0) {
-          u.orderTimer -= dt;
-          if (u.orderTimer <= 0) u.orderTag = null;
-        }
-        u.reloadTimer = Math.max(0, u.reloadTimer - dt);
-
-        // Check cover status
-        const inForest = world.isInForest(u.x, u.z);
-        const nearCov = findNearestCover(u.x, u.z, 5.5);
-        u.inCover = u.category === 'infantry' && (inForest || !!nearCov);
-        u.coverBonus = nearCov ? nearCov.cover : (inForest ? 0.5 : 0);
-
-        // Periodic Autonomous Tactical Decision
-        u.aiTimer -= dt;
-        if (u.aiTimer <= 0) {
-          u.aiTimer = 0.32 + Math.random() * 0.25;
-
-          // 1. Scan for best enemy target in vision/range (shared recon network!)
-          let bestEnemy = null;
-          let bestEnemyScore = -Infinity;
-          const elevBonus = T.getWalkableHeight(u.x, u.z) > 8 ? 14 : 0;
-          const effRange = def.range + elevBonus;
-
-          for (let j = 0; j < units.length; j++) {
-            const e = units[j];
-            if (e.dead || e.faction === u.faction) continue;
-            const d = Math.hypot(e.x - u.x, e.z - u.z);
-            if (u.type === 'spg') {
-              if (d < def.minRange || d > effRange) continue;
-            } else {
-              if (d > Math.max(def.vision + elevBonus, effRange + 12)) continue;
-            }
-            let sc = -d;
-            if (u.type === 'at_team' && e.category === 'vehicle') sc += 60;
-            if (u.type === 'mbt' && e.category === 'vehicle') sc += 30;
-            if (e.inCover && e.category === 'infantry') sc -= 12;
-            if (sc > bestEnemyScore) { bestEnemyScore = sc; bestEnemy = e; }
-          }
-          u.target = bestEnemy;
-
-          // 2. State machine transitions
-          if ((u.hp < u.maxHp * 0.28 || u.morale < 22) && u.state !== 'RETREAT') {
-            u.state = 'RETREAT';
-            const homeX = u.faction === 'blue' ? -156 : 156;
-            u.moveGoal = { x: homeX, z: u.z * 0.65 };
-          } else if (u.state === 'RETREAT') {
-            const homeX = u.faction === 'blue' ? -156 : 156;
-            if (Math.abs(u.x - homeX) < 34 || u.morale > 68) {
-              u.state = 'REGROUP';
-            }
-          } else if (u.state === 'REGROUP') {
-            u.hp = Math.min(u.maxHp, u.hp + 8);
-            if (u.morale > 75 && u.hp > u.maxHp * 0.55) {
-              u.state = 'ADVANCE';
-              u.moveGoal = pickOperationalObjective(u);
-            }
-          } else if (u.suppression > 68 && u.category === 'infantry') {
-            u.state = 'SUPPRESSED';
-          } else if (u.type === 'spg') {
-            if (u.target && Math.hypot(u.target.x - u.x, u.target.z - u.z) <= effRange) {
-              u.state = 'ARTY_FIRE';
-            } else {
-              u.state = 'ADVANCE';
-              if (!u.moveGoal) u.moveGoal = pickOperationalObjective(u);
-            }
-          } else if (u.target) {
-            const dToE = Math.hypot(u.target.x - u.x, u.target.z - u.z);
-            if (u.type === 'recon' && dToE < 26 && u.target.type === 'mbt') {
-              // Recon cars pull back when outgunned by MBTs!
-              u.state = 'RETREAT';
-              u.moveGoal = { x: u.x - (u.target.x - u.x) * 1.1, z: u.z - (u.target.z - u.z) * 1.1 };
-            } else if (dToE <= effRange) {
-              // Infantry seeks nearby cover when engaging
-              if (u.category === 'infantry' && !u.inCover) {
-                const cov = findNearestCover(u.x, u.z, 22);
-                if (cov) {
-                  u.state = 'TAKE_COVER';
-                  u.moveGoal = { x: cov.x, z: cov.z };
-                } else {
-                  u.state = 'ENGAGE';
-                }
-              } else if ((u.type === 'mbt' || u.type === 'ifv') && u.target.type === 'mbt' && dToE > 24 && Math.random() < 0.28) {
-                // Tanks & IFVs maneuver laterally to flank!
-                u.state = 'FLANK';
-                const ang = Math.atan2(u.target.z - u.z, u.target.x - u.x) + u.flankSide * 0.95;
-                u.moveGoal = { x: u.x + Math.cos(ang) * 20, z: u.z + Math.sin(ang) * 20 };
-              } else {
-                u.state = 'ENGAGE';
-              }
-            } else {
-              u.state = u.orderTag === 'recon' ? 'SCOUT' : 'ADVANCE';
-              if (!u.moveGoal) u.moveGoal = pickOperationalObjective(u);
-            }
-          } else {
-            // No immediate enemy: execute Commander order or autonomous objective advance/patrol
-            if (!u.moveGoal || Math.hypot(u.moveGoal.x - u.x, u.moveGoal.z - u.z) < 9) {
-              u.moveGoal = pickOperationalObjective(u);
-              u.state = u.type === 'recon' ? 'SCOUT' : 'ADVANCE';
-            }
-          }
-        }
-
-        // 3. Movement & Steering (Bridge-aware, water-avoiding, smooth turning)
-        let wantMove = false;
-        if (u.moveGoal && u.state !== 'SUPPRESSED' && u.state !== 'ARTY_FIRE' && u.state !== 'ENGAGE') {
-          wantMove = true;
-        } else if (u.moveGoal && u.state === 'ENGAGE' && u.orderTag === 'assault') {
-          // Pressing assault forward while firing
-          if (Math.hypot(u.moveGoal.x - u.x, u.moveGoal.z - u.z) > 14) wantMove = true;
-        }
-
-        if (wantMove && u.moveGoal) {
-          const wp = computeBridgeWaypoint(u.x, u.z, u.moveGoal.x, u.moveGoal.z);
-          const dx = wp.x - u.x, dz = wp.z - u.z;
-          const dist = Math.hypot(dx, dz);
-          if (dist > 2.2) {
-            const desiredYaw = Math.atan2(dx, dz);
-            let diff = desiredYaw - u.heading;
-            while (diff > Math.PI) diff -= Math.PI * 2;
-            while (diff < -Math.PI) diff += Math.PI * 2;
-            const turnRate = u.category === 'infantry' ? 6.5 : 2.6;
-            u.heading += Math.max(-turnRate * dt, Math.min(turnRate * dt, diff));
-
-            // Road speed bonus for vehicles
-            const onRoad = T.roadDistance(u.x, u.z) < 6.5;
-            const spdMult = (onRoad && u.category !== 'infantry') ? 1.28 : (u.state === 'RETREAT' ? 1.15 : 1.0);
-            const targetSpd = def.speed * spdMult * (Math.abs(diff) > 1.2 ? 0.35 : 1.0);
-            u.curSpeed += (targetSpd - u.curSpeed) * Math.min(1, dt * 4.5);
-
-            const nx = u.x + Math.sin(u.heading) * u.curSpeed * dt;
-            const nz = u.z + Math.cos(u.heading) * u.curSpeed * dt;
-            if (!T.isWater(nx, nz) && Math.abs(nx) < T.HALF_W - 6 && Math.abs(nz) < T.HALF_H - 6) {
-              u.x = nx;
-              u.z = nz;
-            } else {
-              // Nudge along riverbank toward nearest bridge
-              u.heading += 0.6 * dt;
-            }
-
-            // Kick up dust behind moving vehicles
-            if (u.category !== 'infantry' && u.curSpeed > 4) {
-              u.dustTimer -= dt;
-              if (u.dustTimer <= 0) {
-                u.dustTimer = 0.24;
-                effects.spawnDust(u.x - Math.sin(u.heading) * 2.5, T.getWalkableHeight(u.x, u.z), u.z - Math.cos(u.heading) * 2.5);
-              }
-            }
-          } else {
-            u.curSpeed *= 0.8;
-            if (u.state === 'TAKE_COVER') u.state = 'ENGAGE';
-          }
-        } else {
-          u.curSpeed *= Math.max(0, 1 - dt * 6);
-        }
-
-        // Gentle unit separation so formations don't stack on top of each other
-        for (let j = i + 1; j < units.length; j++) {
-          const o = units[j];
-          if (o.dead) continue;
-          const dx = u.x - o.x, dz = u.z - o.z;
-          const d = Math.hypot(dx, dz);
-          const minSep = (u.category === 'infantry' && o.category === 'infantry') ? 5.2 : 7.0;
-          if (d > 0.01 && d < minSep) {
-            const push = (minSep - d) * 1.4 * dt;
-            const px = (dx / d) * push, pz = (dz / d) * push;
-            if (!T.isWater(u.x + px, u.z + pz)) { u.x += px; u.z += pz; }
-            if (!T.isWater(o.x - px, o.z - pz)) { o.x -= px; o.z -= pz; }
-          }
-        }
-
-        // 4. Turret Tracking & Firing
-        if (u.target && !u.target.dead && u.state !== 'SUPPRESSED') {
-          const d = Math.hypot(u.target.x - u.x, u.target.z - u.z);
-          const desiredTurret = Math.atan2(u.target.x - u.x, u.target.z - u.z);
-          let tDiff = desiredTurret - u.turretHeading;
-          while (tDiff > Math.PI) tDiff -= Math.PI * 2;
-          while (tDiff < -Math.PI) tDiff += Math.PI * 2;
-          const tTurn = u.category === 'infantry' ? 8.0 : 3.2;
-          u.turretHeading += Math.max(-tTurn * dt, Math.min(tTurn * dt, tDiff));
-
-          const elevBonus = T.getWalkableHeight(u.x, u.z) > 8 ? 14 : 0;
-          if (d <= def.range + elevBonus && (!def.minRange || d >= def.minRange) && Math.abs(tDiff) < 0.28 && u.reloadTimer <= 0) {
-            u.reloadTimer = def.reload * (0.85 + Math.random() * 0.3);
-            fireWeapon(u, u.target.x, u.target.z, u.target);
-          }
-        } else {
-          // Align turret with hull when not engaging
-          let tDiff = u.heading - u.turretHeading;
-          while (tDiff > Math.PI) tDiff -= Math.PI * 2;
-          while (tDiff < -Math.PI) tDiff += Math.PI * 2;
-          u.turretHeading += tDiff * Math.min(1, dt * 3);
-        }
-
-        // Update 3D model animation
-        U3D.updateUnitVisual(u, dt, battleTime);
-      }
-
-      // Prune dead units from active array
-      for (let i = units.length - 1; i >= 0; i--) {
-        if (units[i].dead) units.splice(i, 1);
-      }
+      this.onFeed('Tactical pullback ordered to West staging line.', 'ally');
+      return;
     }
 
-    deployInitialArmies();
+    // Point-targeted orders: assault, defend, recon
+    let count = 0;
+    for (const u of this.units) {
+      if (u.dead || u.faction !== 'ally') continue;
+      if (order === 'recon' && u.kind !== 'recon' && u.kind !== 'infantry') continue;
+      u.orderMode = order;
+      const spread = u.kind === 'infantry' ? 6.5 : 10.5;
+      u.targetPos = {
+        x: THREE.MathUtils.clamp(wx + (Math.random() - 0.5) * spread, -HALF_WORLD + 8, HALF_WORLD - 8),
+        z: THREE.MathUtils.clamp(wz + (Math.random() - 0.5) * spread, -HALF_WORLD + 8, HALF_WORLD - 8),
+      };
+      count++;
+    }
+    const labels = { assault: 'Assault', defend: 'Defensive hold', recon: 'Forward recon' };
+    this.onFeed((labels[order] || order) + ' order issued to ' + count + ' units.', 'ally');
+  }
 
+  detonateShell(x, z, dmg, splash, vfxScale = 1.1) {
+    const y = getHeight(x, z);
+    this.vfx.spawnExplosion(x, y + 0.3, z, vfxScale, true);
+    this.audio.playExplosion(vfxScale);
+    for (const u of this.units) {
+      if (u.dead) continue;
+      const d = Math.hypot(u.x - x, u.z - z);
+      if (d < splash) {
+        const falloff = 1 - (d / splash) * 0.7;
+        this._damageUnit(u, dmg * falloff);
+      }
+    }
+    for (const b of this.buildings) {
+      const d = Math.hypot(b.x - x, b.z - z);
+      if (d < splash + b.radius * 0.65) {
+        b.damage(dmg * 0.85, this.vfx);
+      }
+    }
+  }
+
+  _damageUnit(u, amount) {
+    if (u.dead) return;
+    u.hp -= amount;
+    if (u.hp <= 0) {
+      u.hp = 0;
+      u.dead = true;
+      u.deadTime = 0;
+      if (u.kind !== 'infantry') {
+        const y = getHeight(u.x, u.z);
+        this.vfx.spawnExplosion(u.x, y + 1.1, u.z, 1.45, true);
+        this.audio.playExplosion(1.3);
+        this.onFeed((u.faction === 'ally' ? 'Allied ' : 'Opposing ') + u.name + ' knocked out!', u.faction === 'ally' ? 'enemy' : 'ally');
+      }
+    }
+  }
+
+  _pickObjective(u) {
+    // Choose a contested or enemy sector based on doctrine
+    let best = this.sectors[1]; // Central Viaduct default
+    let bestScore = -1e9;
+    for (const s of this.sectors) {
+      const d = Math.hypot(s.x - u.x, s.z - u.z);
+      const isOurs = s.owner === u.faction;
+      const isContested = s.owner === 'neutral';
+      let score = -d * 0.5;
+      if (!isOurs) score += (this.doctrine === 'aggressive' || u.faction === 'enemy') ? 52 : 34;
+      if (isContested) score += 28;
+      if (this.doctrine === 'defensive' && u.faction === 'ally' && isOurs) score += 35;
+      score += Math.sin(u.id * 1.7 + s.x) * 14;
+      if (score > bestScore) { bestScore = score; best = s; }
+    }
+    const spread = u.kind === 'spg' ? 22 : (u.kind === 'infantry' ? 8 : 11);
+    const offsetX = u.kind === 'spg' ? (u.faction === 'ally' ? -36 : 36) : 0;
     return {
-      units,
-      stats,
-      getBattleTime: () => battleTime,
-      getDoctrine: () => doctrine,
-      setDoctrine: (d) => { doctrine = d; logEvent('Theater Doctrine set to ' + d.toUpperCase()); },
-      issueCommanderOrder,
-      step
+      x: THREE.MathUtils.clamp(best.x + offsetX + (Math.random() - 0.5) * spread, -HALF_WORLD + 10, HALF_WORLD - 10),
+      z: THREE.MathUtils.clamp(best.z + (Math.random() - 0.5) * spread, -HALF_WORLD + 10, HALF_WORLD - 10),
     };
   }
 
-  G.Sim = { createSimulation };
-})(window.IronTheater = window.IronTheater || {});
+  _steerWaypoint(u, tx, tz) {
+    // If target is on the opposite bank of the river, route via nearest bridge!
+    const uRx = getRiverX(u.z);
+    const tRx = getRiverX(tz);
+    const uSide = u.x < uRx ? -1 : 1;
+    const tSide = tx < tRx ? -1 : 1;
+    if (uSide !== tSide) {
+      let bestB = BRIDGES[0];
+      let bestD = Infinity;
+      for (const b of BRIDGES) {
+        const d = Math.abs(u.z - b.z) + Math.abs(tz - b.z) * 0.6;
+        if (d < bestD) { bestD = d; bestB = b; }
+      }
+      const bRx = getRiverX(bestB.z);
+      const approachX = bRx + uSide * (getRiverHalfWidth(bestB.z) + 7.5);
+      // If not yet lined up with bridge Z, head to bridge approach first
+      if (Math.abs(u.z - bestB.z) > bestB.width * 0.42 && Math.abs(u.x - bRx) > getRiverHalfWidth(bestB.z) + 2) {
+        return { x: approachX, z: bestB.z + (u.id % 3 - 1) * 1.4 };
+      }
+      // Cross straight across bridge deck
+      return { x: bRx - uSide * (getRiverHalfWidth(bestB.z) + 8.5), z: bestB.z + (u.id % 3 - 1) * 1.2 };
+    }
+    return { x: tx, z: tz };
+  }
+
+  update(dt) {
+    this.time += dt;
+    if (this.artyCooldown > 0) this.artyCooldown = Math.max(0, this.artyCooldown - dt);
+    if (this.reservesCooldown > 0) this.reservesCooldown = Math.max(0, this.reservesCooldown - dt);
+
+    // Continuous autonomous off-map reinforcements so the war stays alive forever
+    this.reinforceTimer -= dt;
+    if (this.reinforceTimer <= 0) {
+      this.reinforceTimer = 8.5;
+      for (const fac of ['ally', 'enemy']) {
+        const alive = this.units.filter(u => !u.dead && u.faction === fac);
+        const inf = alive.filter(u => u.kind === 'infantry').length;
+        const veh = alive.filter(u => u.kind !== 'infantry').length;
+        const spawnX = fac === 'ally' ? -88 : 88;
+        const spawnZ = (Math.random() < 0.65) ? (Math.random() - 0.5) * 16 : -52 + (Math.random() - 0.5) * 12;
+        if (inf < 10) {
+          this.spawnSquad(fac, spawnX, spawnZ, 4);
+        }
+        if (veh < 4) {
+          const pool = ['mbt', 'ifv', 'recon', 'ifv'];
+          const kind = pool[Math.floor(Math.random() * pool.length)];
+          this.spawnUnit(kind, fac, spawnX, spawnZ + (Math.random() - 0.5) * 8);
+        }
+      }
+    }
+
+    // Update damaged/ruined building smoke wisps
+    for (const b of this.buildings) {
+      if (b.state === 'damaged' || b.state === 'ruined') {
+        b.smokeTimer -= dt;
+        if (b.smokeTimer <= 0) {
+          b.smokeTimer = b.state === 'ruined' ? 0.55 + Math.random() * 0.45 : 1.1 + Math.random() * 0.7;
+          this.vfx.spawnSmoke(b.x, b.y + (b.state === 'ruined' ? 1.4 : b.h * 0.75), b.z, b.state === 'ruined' ? 1.35 : 0.85, 0x2c2926);
+        }
+      }
+    }
+
+    // Update units
+    for (let i = this.units.length - 1; i >= 0; i--) {
+      const u = this.units[i];
+      if (u.dead) {
+        u.deadTime += dt;
+        if (u.kind !== 'infantry' && u.deadTime < 35) {
+          u.smokeTimer -= dt;
+          if (u.smokeTimer <= 0) {
+            u.smokeTimer = 0.35 + Math.random() * 0.25;
+            const y = getHeight(u.x, u.z);
+            this.vfx.spawnWreckFire(u.x, y + 0.9, u.z, 0.9);
+          }
+        }
+        this.visualFactory.updateUnitVisual(u, dt);
+        // Clean up old corpses/wrecks after 38s (infantry after 14s)
+        if ((u.kind === 'infantry' && u.deadTime > 14) || u.deadTime > 42) {
+          this.visualFactory.removeUnitVisual(u);
+          this.units.splice(i, 1);
+        }
+        continue;
+      }
+
+      // 1. Target acquisition
+      let nearest = null;
+      let nearestD = u.range * 1.15;
+      for (const other of this.units) {
+        if (other.dead || other.faction === u.faction) continue;
+        const d = Math.hypot(other.x - u.x, other.z - u.z);
+        if (d < nearestD) { nearestD = d; nearest = other; }
+      }
+      u.targetUnit = nearest;
+      u.inCombat = Boolean(nearest && nearestD <= u.range);
+
+      // 2. Objective selection & bridge-aware movement
+      if (!u.targetPos || Math.hypot(u.targetPos.x - u.x, u.targetPos.z - u.z) < 4.5) {
+        if (u.orderMode !== 'defend') {
+          u.targetPos = this._pickObjective(u);
+          u.orderMode = null;
+        }
+      }
+
+      const stopToFire = u.inCombat && (u.kind === 'infantry' || u.kind === 'spg' || nearestD < u.range * 0.72);
+      if (u.targetPos && !stopToFire) {
+        const wp = this._steerWaypoint(u, u.targetPos.x, u.targetPos.z);
+        const dx = wp.x - u.x;
+        const dz = wp.z - u.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 1.2) {
+          const desiredYaw = Math.atan2(dx, dz);
+          u.yaw = angleLerp(u.yaw, desiredYaw, dt * (u.kind === 'infantry' ? 8.0 : 2.8));
+          const spd = u.speed * (u.inCombat ? 0.65 : 1.0);
+          const nx = u.x + Math.sin(u.yaw) * spd * dt;
+          const nz = u.z + Math.cos(u.yaw) * spd * dt;
+          // Prevent walking into deep river water or inside intact buildings
+          let blocked = isInWater(nx, nz);
+          if (!blocked) {
+            for (const b of this.buildings) {
+              if (Math.hypot(nx - b.x, nz - b.z) < b.radius + u.radius * 0.7) {
+                blocked = true;
+                break;
+              }
+            }
+          }
+          if (!blocked) {
+            u.vx = (nx - u.x) / dt;
+            u.vz = (nz - u.z) / dt;
+            u.x = THREE.MathUtils.clamp(nx, -HALF_WORLD + 5, HALF_WORLD - 5);
+            u.z = THREE.MathUtils.clamp(nz, -HALF_WORLD + 5, HALF_WORLD - 5);
+          } else {
+            // Slide around obstacle smoothly
+            u.yaw += 0.9 * dt;
+            u.vx *= 0.5; u.vz *= 0.5;
+          }
+        } else {
+          u.vx *= 0.8; u.vz *= 0.8;
+        }
+      } else {
+        u.vx *= 0.8; u.vz *= 0.8;
+      }
+
+      // Soft unit separation
+      for (const other of this.units) {
+        if (other === u || other.dead) continue;
+        const dx = u.x - other.x, dz = u.z - other.z;
+        const d = Math.hypot(dx, dz);
+        const minD = u.radius + other.radius + 0.6;
+        if (d > 0.01 && d < minD) {
+          const push = (minD - d) * 1.4 * dt;
+          u.x += (dx / d) * push;
+          u.z += (dz / d) * push;
+        }
+      }
+
+      // 3. Aiming & Firing
+      u.cooldown -= dt;
+      if (nearest) {
+        const aimYaw = Math.atan2(nearest.x - u.x, nearest.z - u.z);
+        if (u.kind === 'infantry' && stopToFire) {
+          u.yaw = angleLerp(u.yaw, aimYaw, dt * 9.0);
+        }
+        u.turretYaw = angleLerp(u.turretYaw, aimYaw, dt * (u.kind === 'mbt' || u.kind === 'spg' ? 2.6 : 5.0));
+
+        if (nearestD <= u.range && u.cooldown <= 0) {
+          u.cooldown = u.fireRate * (0.85 + Math.random() * 0.3);
+          const mPos = this.visualFactory.getMuzzleWorldPos(u);
+          const tY = getHeight(nearest.x, nearest.z) + (nearest.kind === 'infantry' ? 1.1 : 1.4);
+          const dirX = Math.sin(u.turretYaw), dirZ = Math.cos(u.turretYaw);
+
+          const fScale = u.kind === 'infantry' ? 0.45 : u.kind === 'ifv' ? 0.85 : u.kind === 'recon' ? 0.65 : 1.35;
+          this.vfx.spawnMuzzleFlash(mPos.x, mPos.y, mPos.z, dirX, dirZ, fScale);
+          this.vfx.spawnTracer(mPos.x, mPos.y, mPos.z, nearest.x + (Math.random() - 0.5) * 1.4, tY, nearest.z + (Math.random() - 0.5) * 1.4, u.faction === 'ally', u.heavy);
+          this.audio.playShot(u.kind);
+          if (u.vis) u.vis.recoil = 1.0;
+
+          if (u.splash > 0) {
+            this.detonateShell(nearest.x + (Math.random() - 0.5) * 2.5, nearest.z + (Math.random() - 0.5) * 2.5, u.dmg, u.splash, u.heavy ? 1.15 : 0.72);
+          } else {
+            // Direct hit chance (cover & range factored)
+            if (Math.random() < 0.78) {
+              this._damageUnit(nearest, u.dmg);
+            }
+          }
+        }
+      } else {
+        u.turretYaw = angleLerp(u.turretYaw, u.yaw, dt * 2.2);
+      }
+
+      if (u.vis) {
+        u.vis.ring.visible = (this.selectedUnit === u);
+      }
+      this.visualFactory.updateUnitVisual(u, dt);
+    }
+
+    // Update sector capture progress & flag colors
+    for (const s of this.sectors) {
+      let allyNear = 0, enemyNear = 0;
+      for (const u of this.units) {
+        if (u.dead) continue;
+        if (Math.hypot(u.x - s.x, u.z - s.z) < 22) {
+          if (u.faction === 'ally') allyNear++;
+          else enemyNear++;
+        }
+      }
+      if (allyNear !== enemyNear) {
+        s.capture = THREE.MathUtils.clamp(s.capture + (allyNear - enemyNear) * 5.5 * dt, -100, 100);
+      }
+      const prev = s.owner;
+      s.owner = s.capture >= 45 ? 'ally' : s.capture <= -45 ? 'enemy' : 'neutral';
+      if (prev !== s.owner && s.owner !== 'neutral') {
+        this.onFeed(s.name + ' secured by ' + (s.owner === 'ally' ? 'Allied Forces' : 'Opposing Forces') + '!', s.owner);
+      }
+      if (s._flagMat) {
+        s._flagMat.color.setHex(s.owner === 'ally' ? 0x4f7396 : s.owner === 'enemy' ? 0x9e4939 : 0x8e8772);
+      }
+      if (s._flagMesh) {
+        s._flagMesh.rotation.y = Math.sin(this.time * 2.6 + s.x) * 0.22;
+      }
+    }
+  }
+}
