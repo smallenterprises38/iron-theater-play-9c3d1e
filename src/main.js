@@ -6,6 +6,9 @@ import { buildVillageAndProps } from './buildings.js';
 import { UnitVisualFactory } from './units.js';
 import { VFXManager } from './vfx.js';
 import { BattlefieldSim } from './sim.js';
+import { BattlefieldPresentation } from './presentation/battlefield-presentation.js';
+import { FIXED_STEP_SECONDS, FixedStepClock } from './simulation/clock.js';
+import { DEFAULT_SEED } from './simulation/random.js';
 import { CombatAudio } from './audio.js';
 import { HUDController } from './ui.js';
 
@@ -244,30 +247,54 @@ async function boot() {
     const audio = new CombatAudio();
     const visualFactory = new UnitVisualFactory(scene, models, texLoader);
     let hud = null;
-    let paused = false;
-    const sim = new BattlefieldSim(scene, visualFactory, village.buildings, vfx, audio, (msg, fac) => {
-      if (hud) hud.pushFeed(msg, fac);
+    const clock = new FixedStepClock();
+    const requestedSeed = new URLSearchParams(location.search).get('seed');
+    const seedValue = requestedSeed !== null && requestedSeed.trim() !== '' ? Number(requestedSeed) : DEFAULT_SEED;
+    const seed = Number.isInteger(seedValue) && seedValue >= 0 && seedValue <= 0xffffffff ? seedValue : DEFAULT_SEED;
+    const sim = new BattlefieldSim({ buildings: village.buildings, seed });
+    const presentation = new BattlefieldPresentation({
+      sim, scene, visualFactory, buildingVisuals: village.buildingVisuals, vfx, audio,
+      onFeed: (msg, fac) => { if (hud) hud.pushFeed(msg, fac); },
     });
-    hud = new HUDController(sim, audio, camState);
+    // Fixed simulation writes state/events; rendering reads snapshots only.
+    function advanceSimulation(dt) {
+      const events = sim.update(dt);
+      presentation.capture(sim, events);
+    }
+    let prev = performance.now();
+    function setPaused(p) {
+      clock.setPaused(p);
+      prev = performance.now(); // Discard time spent paused or waiting for the next RAF.
+    }
+    hud = new HUDController(sim, audio, camState, id => presentation.getUnitPose(id));
     window._hud = hud;
 
     // Expose deterministic QA & inspection hook
     window.__IRON_THEATER__ = {
       ready: false,
-      setPaused(p) { paused = Boolean(p); },
-      sim, vfx, village, camState, renderer, scene, camera,
+      setPaused,
+      seed, clock,
+      getGameplaySnapshot() { return sim.getGameplaySnapshot(); },
+      sim, vfx, village, camState, renderer, scene, camera, presentation,
       setCamera(x, z, dist, yaw, pitch) {
         camState.setImmediate(x, z, dist, yaw, pitch);
         renderer.render(scene, camera);
       },
-      stepSim(seconds, stepDt = 0.05) {
-        const steps = Math.max(1, Math.round(seconds / stepDt));
-        for (let i = 0; i < steps; i++) {
-          sim.update(stepDt);
-          vfx.update(stepDt);
+      stepSim(seconds, stepDt = FIXED_STEP_SECONDS) {
+        if (!Number.isFinite(seconds) || seconds < 0 || stepDt !== FIXED_STEP_SECONDS) {
+          throw new RangeError('stepSim requires nonnegative seconds and the fixed 20 Hz step');
         }
+        const steps = Math.round(seconds / FIXED_STEP_SECONDS);
+        if (!Number.isSafeInteger(steps) || Math.abs(steps * FIXED_STEP_SECONDS - seconds) > 1e-8) {
+          throw new RangeError('stepSim duration must be a multiple of 0.05 seconds');
+        }
+        setPaused(true);
+        clock.stepTicks(steps, advanceSimulation);
+        const visualTime = presentation.present(1, sim.selectedUnit?.id, { snap: true });
+        env.update(0, visualTime);
         hud.update();
         renderer.render(scene, camera);
+        return steps;
       }
     };
 
@@ -279,14 +306,15 @@ async function boot() {
     loadOverlay.classList.add('done');
 
     // Main loop
-    let prev = performance.now();
-    
+    prev = performance.now();
+
     let uiAcc = 0;
     function tick(now) {
       requestAnimationFrame(tick);
-      if (paused) return;
-      const dt = Math.min(0.05, (now - prev) / 1000);
+      const elapsed = Math.max(0, (now - prev) / 1000);
       prev = now;
+      if (clock.paused) return;
+      const dt = Math.min(0.05, elapsed); // Presentation/camera delta only.
 
       // Keyboard camera pan/orbit
       const kPan = camState.dist * 0.72 * dt;
@@ -307,9 +335,9 @@ async function boot() {
       camState.pitch = THREE.MathUtils.lerp(camState.pitch, camState.goalPitch, Math.min(1, dt * 9));
       camState.apply();
 
-      sim.update(dt);
-      vfx.update(dt);
-      env.update(dt, sim.time);
+      clock.advance(elapsed, advanceSimulation);
+      const visualTime = presentation.present(clock.alpha, sim.selectedUnit?.id);
+      env.update(dt, visualTime);
 
       uiAcc += dt;
       if (uiAcc > 0.15) {

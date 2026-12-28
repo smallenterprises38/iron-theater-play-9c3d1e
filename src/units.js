@@ -13,6 +13,28 @@ const ARMOR_TINT = {
 };
 const WRECK_TINT = new THREE.Color('#22201e');
 
+// The existing model-local offsets are shared by the visual rig and pose-based
+// muzzle origin calculation. Unrelated to authoritative gameplay.
+const MUZZLE_RIG = {
+  infantry: { offset: [0.24, 1.38, 1.05] },
+  recon: { offset: [0, 2.25, 2.2] },
+  mbt: { offset: [0, 0.48, 6.95], pivot: [0, 1.48, 0.25] },
+  ifv: { offset: [0, 0.40, 3.90], pivot: [0, 1.72, -0.05] },
+  spg: { offset: [0, 1.45, 7.35], pivot: [0, 1.54, -0.85] },
+};
+const UP = new THREE.Vector3(0, 1, 0);
+// Scratch objects are synchronous and never retained by callers.
+const FWD = new THREE.Vector3(), RIGHT = new THREE.Vector3(), ALIGNED_FWD = new THREE.Vector3();
+const BASIS = new THREE.Matrix4(), ORIENTATION = new THREE.Quaternion();
+
+function vehicleOrientation(x, z, yaw) {
+  const n = getTerrainNormal(x, z);
+  FWD.set(Math.sin(yaw), 0, Math.cos(yaw));
+  RIGHT.crossVectors(n, FWD).normalize();
+  ALIGNED_FWD.crossVectors(RIGHT, n).normalize();
+  return ORIENTATION.setFromRotationMatrix(BASIS.makeBasis(RIGHT, n, ALIGNED_FWD));
+}
+
 let _aoTex = null;
 function getContactAOTex() {
   if (_aoTex) return _aoTex;
@@ -183,6 +205,7 @@ export class UnitVisualFactory {
             o.material.color.setHex(0x262927);
             o.material.roughness = 0.46;
             o.material.metalness = 0.72;
+            matsToTint.push(o.material);
           }
         });
         rightHandBone.add(rifle);
@@ -199,7 +222,8 @@ export class UnitVisualFactory {
       }
 
       root.add(soldier);
-      root.add(makeContactAO(0.75, 0.75));
+      const contact = makeContactAO(0.75, 0.75);
+      root.add(contact);
       const ring = makeSelectRing(1.15, unit.faction);
       root.add(ring);
 
@@ -215,7 +239,8 @@ export class UnitVisualFactory {
         ring,
         mats: matsToTint,
         recoil: 0,
-        muzzleLocal: new THREE.Vector3(0.24, 1.38, 1.05),
+        muzzleLocal: new THREE.Vector3(...MUZZLE_RIG.infantry.offset),
+        ownedDecorations: [contact, ring],
       };
     }
 
@@ -226,7 +251,7 @@ export class UnitVisualFactory {
     let driveAction = null;
     const matsToTint = [];
     let aoRx = 2.4, aoRz = 4.2, ringR = 3.8;
-    let muzzleLocal = new THREE.Vector3(0, 2.0, 5.5);
+    const muzzleLocal = new THREE.Vector3(...MUZZLE_RIG[unit.kind].offset);
 
     if (unit.kind === 'recon') {
       const mrap = SkeletonUtils.clone(this.models.reconMrap.scene);
@@ -249,7 +274,6 @@ export class UnitVisualFactory {
       }
       hullWrap.add(mrap);
       aoRx = 1.9; aoRz = 3.7; ringR = 3.5;
-      muzzleLocal.set(0, 2.25, 2.2);
     } else {
       const hullSrc = unit.kind === 'mbt' ? this.models.mbtHull
                     : unit.kind === 'ifv' ? this.models.ifvHull
@@ -257,12 +281,7 @@ export class UnitVisualFactory {
       const turrSrc = unit.kind === 'mbt' ? this.models.mbtTurret
                     : unit.kind === 'ifv' ? this.models.ifvTurret
                     : this.models.spgTurret;
-      const pivot = unit.kind === 'mbt' ? [0, 1.48, 0.25]
-                  : unit.kind === 'ifv' ? [0, 1.72, -0.05]
-                  : [0, 1.54, -0.85];
-      muzzleLocal = unit.kind === 'mbt' ? new THREE.Vector3(0, 0.48, 6.95)
-                  : unit.kind === 'ifv' ? new THREE.Vector3(0, 0.40, 3.90)
-                  : new THREE.Vector3(0, 1.45, 7.35);
+      const pivot = MUZZLE_RIG[unit.kind].pivot;
 
       const hull = hullSrc.clone();
       hull.traverse((o) => {
@@ -285,7 +304,8 @@ export class UnitVisualFactory {
     }
 
     root.add(hullWrap);
-    root.add(makeContactAO(aoRx, aoRz));
+    const contact = makeContactAO(aoRx, aoRz);
+    root.add(contact);
     const ring = makeSelectRing(ringR, unit.faction);
     root.add(ring);
 
@@ -300,6 +320,7 @@ export class UnitVisualFactory {
       mats: matsToTint,
       recoil: 0,
       muzzleLocal,
+      ownedDecorations: [contact, ring],
     };
   }
 
@@ -309,11 +330,20 @@ export class UnitVisualFactory {
 
     const y = getHeight(unit.x, unit.z);
     v.root.position.set(unit.x, y, unit.z);
+    // The timeline already interpolates yaw; do not apply a second lag filter.
+    if (!unit.dead || !v._poseInitialized) {
+      if (unit.kind === 'infantry') v.root.rotation.y = unit.yaw;
+      else {
+        v.meshRoot.quaternion.copy(vehicleOrientation(unit.x, unit.z, unit.yaw));
+        if (v.turret) v.turret.rotation.y = unit.turretYaw - unit.yaw;
+      }
+      v._poseInitialized = true;
+    }
 
     if (unit.dead) {
       if (unit.kind === 'infantry') {
-        v.meshRoot.rotation.x = THREE.MathUtils.lerp(v.meshRoot.rotation.x, Math.PI * 0.48, dt * 6);
-        v.meshRoot.position.y = THREE.MathUtils.lerp(v.meshRoot.position.y, 0.14, dt * 6);
+        v.meshRoot.rotation.x = THREE.MathUtils.lerp(v.meshRoot.rotation.x, Math.PI * 0.48, Math.min(1, dt * 6));
+        v.meshRoot.position.y = THREE.MathUtils.lerp(v.meshRoot.position.y, 0.14, Math.min(1, dt * 6));
       } else {
         if (!v._wrecked) {
           v._wrecked = true;
@@ -328,10 +358,7 @@ export class UnitVisualFactory {
       return;
     }
 
-    if (v.recoil > 0) v.recoil = Math.max(0, v.recoil - dt * 3.8);
-
     if (unit.kind === 'infantry') {
-      v.root.rotation.y = unit.yaw;
       const spd = Math.hypot(unit.vx, unit.vz);
       const want = spd > 3.2 ? 'Run' : spd > 0.35 ? 'Walk' : 'Idle';
       if (v.actions && v.actions[want] && v.currentAnim !== want) {
@@ -346,25 +373,13 @@ export class UnitVisualFactory {
         v.mixer.update(dt);
       }
       const crouch = (spd < 0.4 && unit.inCombat) ? -0.28 : 0.0;
-      v.meshRoot.position.y = THREE.MathUtils.lerp(v.meshRoot.position.y, crouch, dt * 8);
+      v.meshRoot.position.y = THREE.MathUtils.lerp(v.meshRoot.position.y, crouch, Math.min(1, dt * 8));
       if (v.spineBone) {
-        v.spineBone.rotation.x = THREE.MathUtils.lerp(v.spineBone.rotation.x, crouch < -0.1 ? 0.24 - v.recoil * 0.14 : 0, dt * 10);
+        v.spineBone.rotation.x = THREE.MathUtils.lerp(v.spineBone.rotation.x, crouch < -0.1 ? 0.24 - v.recoil * 0.14 : 0, Math.min(1, dt * 10));
       }
     } else {
-      const n = getTerrainNormal(unit.x, unit.z);
-      const fwd = new THREE.Vector3(Math.sin(unit.yaw), 0, Math.cos(unit.yaw));
-      const right = new THREE.Vector3().crossVectors(n, fwd).normalize();
-      const alignedFwd = new THREE.Vector3().crossVectors(right, n).normalize();
-      const mat4 = new THREE.Matrix4().makeBasis(right, n, alignedFwd);
-      const targetQ = new THREE.Quaternion().setFromRotationMatrix(mat4);
-      v.meshRoot.quaternion.slerp(targetQ, Math.min(1, dt * 7));
-
       if (v.turret) {
-        let relYaw = unit.turretYaw - unit.yaw;
-        while (relYaw > Math.PI) relYaw -= Math.PI * 2;
-        while (relYaw < -Math.PI) relYaw += Math.PI * 2;
-        v.turret.rotation.y = relYaw;
-        const baseZ = unit.kind === 'mbt' ? 0.25 : unit.kind === 'ifv' ? -0.05 : -0.85;
+        const baseZ = MUZZLE_RIG[unit.kind].pivot[2];
         v.turret.position.z = baseZ - v.recoil * 0.35;
       }
       if (v.mixer && v.driveAction) {
@@ -375,21 +390,44 @@ export class UnitVisualFactory {
     }
   }
 
-  getMuzzleWorldPos(unit) {
-    const v = unit.vis;
-    if (!v) return new THREE.Vector3(unit.x, getHeight(unit.x, unit.z) + 1.5, unit.z);
-    const pt = v.muzzleLocal.clone();
-    if (v.turret) {
-      v.turret.localToWorld(pt);
+  // Calculate the cosmetic origin from the event's pose, not whichever
+  // interpolated model transform happens to be on screen this frame.
+  getMuzzleWorldPosAtPose(pose) {
+    const rig = MUZZLE_RIG[pose.kind];
+    const point = new THREE.Vector3(...rig.offset);
+    if (pose.kind === 'infantry') {
+      point.applyAxisAngle(UP, pose.yaw);
     } else {
-      v.root.localToWorld(pt);
+      if (rig.pivot) {
+        point.applyAxisAngle(UP, pose.turretYaw - pose.yaw);
+        point.add(new THREE.Vector3(...rig.pivot));
+      }
+      point.applyQuaternion(vehicleOrientation(pose.x, pose.z, pose.yaw));
     }
-    return pt;
+    return point.add(new THREE.Vector3(pose.x, getHeight(pose.x, pose.z), pose.z));
   }
 
   removeUnitVisual(unit) {
-    if (unit.vis && unit.vis.root) {
-      this.group.remove(unit.vis.root);
+    const v = unit.vis;
+    if (!v) return;
+    this.group.remove(v.root);
+    if (v.mixer) {
+      v.mixer.stopAllAction();
+      v.mixer.uncacheRoot(v.mixer.getRoot());
     }
+    // Only dispose per-unit materials and decoration meshes. Source GLB
+    // geometry and shared textures remain owned by the asset cache.
+    for (const material of new Set(v.mats)) material.dispose();
+    for (const mesh of v.ownedDecorations) {
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+    }
+    // SkeletonUtils.clone creates independent skeletons for these two rigs.
+    if (unit.kind === 'infantry' || unit.kind === 'recon') {
+      const skeletons = new Set();
+      v.root.traverse(o => { if (o.isSkinnedMesh && o.skeleton) skeletons.add(o.skeleton); });
+      for (const skeleton of skeletons) skeleton.dispose();
+    }
+    unit.vis = null;
   }
 }

@@ -1,8 +1,9 @@
 export class HUDController {
-  constructor(sim, audio, cameraCtrl) {
+  constructor(sim, audio, cameraCtrl, getUnitPose = null) {
     this.sim = sim;
     this.audio = audio;
     this.cameraCtrl = cameraCtrl;
+    this.getUnitPose = getUnitPose;
     this.armedOrder = 'inspect';
 
     this.elClock = document.getElementById('hud-clock');
@@ -104,7 +105,9 @@ export class HUDController {
     let best = null, bestD = 7.0;
     for (const u of this.sim.units) {
       if (u.dead) continue;
-      const d = Math.hypot(u.x - wx, u.z - wz);
+      const pose = this.getUnitPose ? this.getUnitPose(u.id) : u;
+      if (!pose || pose.dead) continue;
+      const d = Math.hypot(pose.x - wx, pose.z - wz);
       if (d < bestD) { bestD = d; best = u; }
     }
     this.sim.selectedUnit = best;

@@ -276,6 +276,7 @@ export function buildVillageAndProps(scene, texLoader) {
   }
 
   const buildings = [];
+  const buildingVisuals = new Map();
 
   for (let bi = 0; bi < BUILDING_SPECS.length; bi++) {
     const spec = BUILDING_SPECS[bi];
@@ -471,27 +472,12 @@ export function buildVillageAndProps(scene, texLoader) {
       hp: spec.style === 'bunker' ? 420 : 240,
       maxHp: spec.style === 'bunker' ? 420 : 240,
       state: 'intact',
-      root, intact, dmgOverlay, ruined,
       smokeTimer: 0,
-      damage(amount, vfx) {
-        if (this.state === 'ruined') return;
-        this.hp = Math.max(0, this.hp - amount);
-        if (this.hp <= 0) {
-          this.state = 'ruined';
-          this.intact.visible = false;
-          this.dmgOverlay.visible = false;
-          this.ruined.visible = true;
-          if (vfx) vfx.spawnExplosion(this.x, this.y + 2.0, this.z, 2.2);
-        } else if (this.hp < this.maxHp * 0.65 && this.state === 'intact') {
-          this.state = 'damaged';
-          this.dmgOverlay.visible = true;
-          if (vfx) vfx.spawnSmoke(this.x, this.y + this.h * 0.6, this.z, 2.8, 0x2b2926);
-        }
-      }
     };
+    buildingVisuals.set(bObj.id, { root, intact, dmgOverlay, ruined });
     buildings.push(bObj);
   }
 
   scene.add(group);
-  return { group, buildings };
+  return { group, buildings, buildingVisuals };
 }

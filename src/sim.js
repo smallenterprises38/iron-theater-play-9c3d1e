@@ -1,5 +1,8 @@
-import * as THREE from 'three';
-import { getHeight, getGroundHeight, getRiverX, getRiverHalfWidth, BRIDGES, HALF_WORLD, WATER_LEVEL, isInWater, isOnBridge } from './terrain.js';
+import { FIXED_STEP_SECONDS, delayTicks } from './simulation/clock.js';
+import { DEFAULT_SEED, SeededRandom } from './simulation/random.js';
+import { TickEventQueue } from './simulation/events.js';
+import { SpatialGrid } from './simulation/spatial-grid.js';
+import { getHeight, getGroundHeight, getRiverX, getRiverHalfWidth, BRIDGES, HALF_WORLD, WATER_LEVEL, isInWater, isOnBridge } from './simulation/terrain-math.js';
 
 export const SECTORS = [
   { id: 'west',    name: 'West Town',       x: -44, z: -2,  owner: 'ally',  capture: 100 },
@@ -17,6 +20,8 @@ const UNIT_STATS = {
   spg:      { name: '155mm Howitzer', hp: 280, speed: 5.0, range: 98, fireRate: 5.2,  dmg: 130, splash: 8.5, heavy: true, radius: 3.3 },
 };
 
+function clamp(x, min, max) { return Math.min(max, Math.max(min, x)); }
+
 function angleLerp(cur, target, t) {
   let d = target - cur;
   while (d > Math.PI) d -= Math.PI * 2;
@@ -25,19 +30,21 @@ function angleLerp(cur, target, t) {
 }
 
 export class BattlefieldSim {
-  constructor(scene, visualFactory, buildings, vfx, audio, onFeed) {
-    this.scene = scene;
-    this.visualFactory = visualFactory;
+  constructor({ buildings = [], seed = DEFAULT_SEED } = {}) {
     this.buildings = buildings;
-    this.vfx = vfx;
-    this.audio = audio;
-    this.onFeed = onFeed || (() => {});
+    this._visualEvents = [];
 
     this.units = [];
     this.wrecks = [];
     this.nextId = 1;
+    this.tick = 0;
     this.time = 0;
-    this.doctrine = 'balanced'; // 'aggressive' | 'balanced' | 'defensive'
+    this.seed = seed;
+    this.rng = new SeededRandom(seed);
+    this.fxRng = new SeededRandom((seed ^ 0x9e3779b9) >>> 0);
+    this.events = new TickEventQueue();
+    this.spatial = new SpatialGrid(12);
+    this._doctrine = 'balanced'; // 'aggressive' | 'balanced' | 'defensive'
     this.activeOrder = null;
     this.artyCooldown = 0;
     this.reservesCooldown = 0;
@@ -45,32 +52,12 @@ export class BattlefieldSim {
     this.selectedUnit = null;
 
     this.sectors = SECTORS.map(s => ({ ...s }));
-    this._buildSectorFlags();
     this._spawnInitialForces();
   }
 
-  _buildSectorFlags() {
-    this.flagGroup = new THREE.Group();
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x3b3833, roughness: 0.7, metalness: 0.5 });
-    for (const s of this.sectors) {
-      const g = new THREE.Group();
-      const y = getHeight(s.x, s.z);
-      g.position.set(s.x, y, s.z);
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 6.2, 8), poleMat);
-      pole.position.y = 3.1;
-      pole.castShadow = true;
-      g.add(pole);
-      const fMat = new THREE.MeshStandardMaterial({ color: 0x8e8772, roughness: 0.85, side: THREE.DoubleSide });
-      const flag = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 1.15), fMat);
-      flag.position.set(1.05, 5.4, 0);
-      flag.castShadow = true;
-      g.add(flag);
-      s._flagMat = fMat;
-      s._flagMesh = flag;
-      this.flagGroup.add(g);
-    }
-    this.scene.add(this.flagGroup);
-  }
+  // Data-only presentation events. The returned array belongs to one fixed tick.
+  _emit(type, payload) { this._visualEvents.push({ type, ...payload }); }
+  _feed(message, faction) { this._emit('feed', { message, faction }); }
 
   spawnUnit(kind, faction, x, z, squadId = 0) {
     const st = UNIT_STATS[kind];
@@ -93,7 +80,7 @@ export class BattlefieldSim {
       splash: st.splash,
       heavy: st.heavy,
       radius: st.radius,
-      cooldown: Math.random() * st.fireRate,
+      cooldown: this.rng.next() * st.fireRate,
       targetPos: null,
       targetUnit: null,
       inCombat: false,
@@ -101,10 +88,7 @@ export class BattlefieldSim {
       deadTime: 0,
       orderMode: null,
       smokeTimer: 0,
-      vis: null,
     };
-    u.vis = this.visualFactory.createUnitVisual(u);
-    this.visualFactory.updateUnitVisual(u, 0.016);
     this.units.push(u);
     return u;
   }
@@ -138,33 +122,76 @@ export class BattlefieldSim {
     this.spawnSquad('enemy',  18, -48, 4);      // North Bridge defenders
   }
 
+  // Keep the existing HUD API; inputs take effect at the next simulation tick.
+  get doctrine() { return this._doctrine; }
+  set doctrine(value) {
+    if (!['aggressive', 'balanced', 'defensive'].includes(value)) return;
+    this.events.scheduleAt(this.tick + 1, 'doctrine', { value });
+  }
+
   issueOrder(order, wx, wz) {
+    if (!['assault', 'defend', 'recon', 'arty', 'reserves', 'retreat'].includes(order)) return;
+    if (order === 'reserves' || order === 'retreat') { wx = 0; wz = 0; }
+    if (!Number.isFinite(wx) || !Number.isFinite(wz)) return;
+    this.events.scheduleAt(this.tick + 1, 'order', { order, wx, wz });
+  }
+
+  _dispatchEvent({ type, payload }) {
+    if (type === 'order') this._applyOrder(payload.order, payload.wx, payload.wz);
+    else if (type === 'doctrine') this._doctrine = payload.value;
+    else if (type === 'impact') {
+      this.detonateShell(
+        payload.wx + (this.rng.next() - 0.5) * 14,
+        payload.wz + (this.rng.next() - 0.5) * 14,
+        115, 9.0, 1.55
+      );
+    } else throw new Error('Unknown simulation event: ' + type);
+  }
+
+  // Diagnostic plain-data snapshot for repeatability checks, not a save/load format.
+  getGameplaySnapshot() {
+    return {
+      seed: this.seed, tick: this.tick, time: this.time,
+      rng: this.rng.snapshot(), nextId: this.nextId, doctrine: this.doctrine,
+      artyCooldown: this.artyCooldown, reservesCooldown: this.reservesCooldown,
+      reinforceTimer: this.reinforceTimer,
+      nextEventSequence: this.events.nextSequence,
+      events: this.events.pending.map(e => ({ ...e, payload: { ...e.payload } })),
+      units: this.units.map(u => {
+        const { targetUnit, targetPos, smokeTimer, ...state } = u;
+        return { ...state, targetUnitId: targetUnit?.id ?? null,
+          targetPos: targetPos ? { ...targetPos } : null };
+      }),
+      sectors: this.sectors.map(({ id, owner, capture }) => ({ id, owner, capture })),
+      buildings: this.buildings.map(({ x, z, hp, state }) => ({ x, z, hp, state })),
+    };
+  }
+
+  _applyOrder(order, wx, wz) {
     if (order === 'arty') {
       if (this.artyCooldown > 0) {
-        this.onFeed('Artillery battery reloading...', 'ally');
+        this._feed('Artillery battery reloading...', 'ally');
         return;
       }
       this.artyCooldown = 14;
-      this.onFeed('155mm Fire Mission inbound!', 'ally');
+      this._feed('155mm Fire Mission inbound!', 'ally');
       for (let i = 0; i < 4; i++) {
-        setTimeout(() => {
-          const sx = wx + (Math.random() - 0.5) * 14;
-          const sz = wz + (Math.random() - 0.5) * 14;
-          this.detonateShell(sx, sz, 115, 9.0, 1.55);
-        }, 450 + i * 380);
+        this.events.scheduleAt(
+          this.tick + delayTicks((450 + i * 380) / 1000), 'impact', { wx, wz }
+        );
       }
       return;
     }
 
     if (order === 'reserves') {
       if (this.reservesCooldown > 0) {
-        this.onFeed('Reserves staging — stand by...', 'ally');
+        this._feed('Reserves staging — stand by...', 'ally');
         return;
       }
       this.reservesCooldown = 18;
-      this.spawnUnit('mbt', 'ally', -84, (Math.random() - 0.5) * 14);
-      this.spawnSquad('ally', -80, (Math.random() - 0.5) * 20, 4);
-      this.onFeed('Allied armored reserves entering from West!', 'ally');
+      this.spawnUnit('mbt', 'ally', -84, (this.rng.next() - 0.5) * 14);
+      this.spawnSquad('ally', -80, (this.rng.next() - 0.5) * 20, 4);
+      this._feed('Allied armored reserves entering from West!', 'ally');
       return;
     }
 
@@ -172,10 +199,10 @@ export class BattlefieldSim {
       for (const u of this.units) {
         if (!u.dead && u.faction === 'ally') {
           u.orderMode = 'retreat';
-          u.targetPos = { x: -62 + (Math.random() - 0.5) * 16, z: (Math.random() - 0.5) * 32 };
+          u.targetPos = { x: -62 + (this.rng.next() - 0.5) * 16, z: (this.rng.next() - 0.5) * 32 };
         }
       }
-      this.onFeed('Tactical pullback ordered to West staging line.', 'ally');
+      this._feed('Tactical pullback ordered to West staging line.', 'ally');
       return;
     }
 
@@ -187,19 +214,18 @@ export class BattlefieldSim {
       u.orderMode = order;
       const spread = u.kind === 'infantry' ? 6.5 : 10.5;
       u.targetPos = {
-        x: THREE.MathUtils.clamp(wx + (Math.random() - 0.5) * spread, -HALF_WORLD + 8, HALF_WORLD - 8),
-        z: THREE.MathUtils.clamp(wz + (Math.random() - 0.5) * spread, -HALF_WORLD + 8, HALF_WORLD - 8),
+        x: clamp(wx + (this.rng.next() - 0.5) * spread, -HALF_WORLD + 8, HALF_WORLD - 8),
+        z: clamp(wz + (this.rng.next() - 0.5) * spread, -HALF_WORLD + 8, HALF_WORLD - 8),
       };
       count++;
     }
     const labels = { assault: 'Assault', defend: 'Defensive hold', recon: 'Forward recon' };
-    this.onFeed((labels[order] || order) + ' order issued to ' + count + ' units.', 'ally');
+    this._feed((labels[order] || order) + ' order issued to ' + count + ' units.', 'ally');
   }
 
   detonateShell(x, z, dmg, splash, vfxScale = 1.1) {
     const y = getHeight(x, z);
-    this.vfx.spawnExplosion(x, y + 0.3, z, vfxScale, true);
-    this.audio.playExplosion(vfxScale);
+    this._emit('explosion', { x, y: y + 0.3, z, scale: vfxScale, crater: true, sound: vfxScale });
     for (const u of this.units) {
       if (u.dead) continue;
       const d = Math.hypot(u.x - x, u.z - z);
@@ -211,8 +237,20 @@ export class BattlefieldSim {
     for (const b of this.buildings) {
       const d = Math.hypot(b.x - x, b.z - z);
       if (d < splash + b.radius * 0.65) {
-        b.damage(dmg * 0.85, this.vfx);
+        this._damageBuilding(b, dmg * 0.85);
       }
+    }
+  }
+
+  _damageBuilding(b, amount) {
+    if (b.state === 'ruined') return;
+    b.hp = Math.max(0, b.hp - amount);
+    if (b.hp <= 0) {
+      b.state = 'ruined';
+      this._emit('explosion', { x: b.x, y: b.y + 2.0, z: b.z, scale: 2.2, crater: true });
+    } else if (b.hp < b.maxHp * 0.65 && b.state === 'intact') {
+      b.state = 'damaged';
+      this._emit('smoke', { x: b.x, y: b.y + b.h * 0.6, z: b.z, scale: 2.8, color: 0x2b2926 });
     }
   }
 
@@ -222,12 +260,12 @@ export class BattlefieldSim {
     if (u.hp <= 0) {
       u.hp = 0;
       u.dead = true;
+      this.spatial.remove(u.id);
       u.deadTime = 0;
       if (u.kind !== 'infantry') {
         const y = getHeight(u.x, u.z);
-        this.vfx.spawnExplosion(u.x, y + 1.1, u.z, 1.45, true);
-        this.audio.playExplosion(1.3);
-        this.onFeed((u.faction === 'ally' ? 'Allied ' : 'Opposing ') + u.name + ' knocked out!', u.faction === 'ally' ? 'enemy' : 'ally');
+        this._emit('explosion', { x: u.x, y: y + 1.1, z: u.z, scale: 1.45, crater: true, sound: 1.3 });
+        this._feed((u.faction === 'ally' ? 'Allied ' : 'Opposing ') + u.name + ' knocked out!', u.faction === 'ally' ? 'enemy' : 'ally');
       }
     }
   }
@@ -250,8 +288,8 @@ export class BattlefieldSim {
     const spread = u.kind === 'spg' ? 22 : (u.kind === 'infantry' ? 8 : 11);
     const offsetX = u.kind === 'spg' ? (u.faction === 'ally' ? -36 : 36) : 0;
     return {
-      x: THREE.MathUtils.clamp(best.x + offsetX + (Math.random() - 0.5) * spread, -HALF_WORLD + 10, HALF_WORLD - 10),
-      z: THREE.MathUtils.clamp(best.z + (Math.random() - 0.5) * spread, -HALF_WORLD + 10, HALF_WORLD - 10),
+      x: clamp(best.x + offsetX + (this.rng.next() - 0.5) * spread, -HALF_WORLD + 10, HALF_WORLD - 10),
+      z: clamp(best.z + (this.rng.next() - 0.5) * spread, -HALF_WORLD + 10, HALF_WORLD - 10),
     };
   }
 
@@ -277,7 +315,7 @@ export class BattlefieldSim {
     const br = isOnBridge(u.x, u.z);
     if (br) {
       const maxLat = Math.max(0.8, Math.min(1.8, br.width * 0.5 - u.radius - 0.85));
-      u.z = THREE.MathUtils.clamp(u.z, br.z - maxLat, br.z + maxLat);
+      u.z = clamp(u.z, br.z - maxLat, br.z + maxLat);
     }
   }
 
@@ -287,7 +325,7 @@ export class BattlefieldSim {
     const tRx = getRiverX(tz);
     const uSide = u.x < uRx ? -1 : 1;
     const tSide = tx < tRx ? -1 : 1;
-    const laneOff = THREE.MathUtils.clamp(((u.id % 3) - 1) * 0.95, -1.6, 1.6);
+    const laneOff = clamp(((u.id % 3) - 1) * 0.95, -1.6, 1.6);
 
     const curB = isOnBridge(u.x, u.z);
     if (curB && uSide !== tSide) {
@@ -316,9 +354,14 @@ export class BattlefieldSim {
   }
 
   update(dt) {
-    this.time += dt;
+    if (dt !== FIXED_STEP_SECONDS) throw new RangeError('BattlefieldSim requires a fixed 20 Hz step');
+    this._visualEvents = [];
+    this.tick++;
+    this.time = this.tick * FIXED_STEP_SECONDS;
     if (this.artyCooldown > 0) this.artyCooldown = Math.max(0, this.artyCooldown - dt);
     if (this.reservesCooldown > 0) this.reservesCooldown = Math.max(0, this.reservesCooldown - dt);
+
+    this.events.drainThrough(this.tick, event => this._dispatchEvent(event));
 
     // Continuous autonomous off-map reinforcements so the war stays alive forever
     this.reinforceTimer -= dt;
@@ -329,14 +372,14 @@ export class BattlefieldSim {
         const inf = alive.filter(u => u.kind === 'infantry').length;
         const veh = alive.filter(u => u.kind !== 'infantry').length;
         const spawnX = fac === 'ally' ? -88 : 88;
-        const spawnZ = (Math.random() < 0.65) ? (Math.random() - 0.5) * 16 : -52 + (Math.random() - 0.5) * 12;
+        const spawnZ = (this.rng.next() < 0.65) ? (this.rng.next() - 0.5) * 16 : -52 + (this.rng.next() - 0.5) * 12;
         if (inf < 10) {
           this.spawnSquad(fac, spawnX, spawnZ, 4);
         }
         if (veh < 4) {
           const pool = ['mbt', 'ifv', 'recon', 'ifv'];
-          const kind = pool[Math.floor(Math.random() * pool.length)];
-          this.spawnUnit(kind, fac, spawnX, spawnZ + (Math.random() - 0.5) * 8);
+          const kind = pool[Math.floor(this.rng.next() * pool.length)];
+          this.spawnUnit(kind, fac, spawnX, spawnZ + (this.rng.next() - 0.5) * 8);
         }
       }
     }
@@ -346,11 +389,16 @@ export class BattlefieldSim {
       if (b.state === 'damaged' || b.state === 'ruined') {
         b.smokeTimer -= dt;
         if (b.smokeTimer <= 0) {
-          b.smokeTimer = b.state === 'ruined' ? 0.55 + Math.random() * 0.45 : 1.1 + Math.random() * 0.7;
-          this.vfx.spawnSmoke(b.x, b.y + (b.state === 'ruined' ? 1.4 : b.h * 0.75), b.z, b.state === 'ruined' ? 1.35 : 0.85, 0x2c2926);
+          b.smokeTimer = b.state === 'ruined' ? 0.55 + this.fxRng.next() * 0.45 : 1.1 + this.fxRng.next() * 0.7;
+          this._emit('smoke', { x: b.x, y: b.y + (b.state === 'ruined' ? 1.4 : b.h * 0.75),
+            z: b.z, scale: b.state === 'ruined' ? 1.35 : 0.85, color: 0x2c2926 });
         }
       }
     }
+
+    // Rebuild after queued inputs and reinforcements. Refresh moved points in place
+    // so the existing sequential update order remains intact.
+    this.spatial.rebuild(this.units.filter(u => !u.dead));
 
     // Update units
     for (let i = this.units.length - 1; i >= 0; i--) {
@@ -360,15 +408,13 @@ export class BattlefieldSim {
         if (u.kind !== 'infantry' && u.deadTime < 35) {
           u.smokeTimer -= dt;
           if (u.smokeTimer <= 0) {
-            u.smokeTimer = 0.35 + Math.random() * 0.25;
+            u.smokeTimer = 0.35 + this.fxRng.next() * 0.25;
             const y = getHeight(u.x, u.z);
-            this.vfx.spawnWreckFire(u.x, y + 0.9, u.z, 0.9);
+            this._emit('wreckFire', { x: u.x, y: y + 0.9, z: u.z, scale: 0.9 });
           }
         }
-        this.visualFactory.updateUnitVisual(u, dt);
         // Clean up old corpses/wrecks after 38s (infantry after 14s)
         if ((u.kind === 'infantry' && u.deadTime > 14) || u.deadTime > 42) {
-          this.visualFactory.removeUnitVisual(u);
           this.units.splice(i, 1);
         }
         continue;
@@ -377,7 +423,7 @@ export class BattlefieldSim {
       // 1. Target acquisition
       let nearest = null;
       let nearestD = u.range * 1.15;
-      for (const other of this.units) {
+      for (const other of this.spatial.queryRadius(u.x, u.z, nearestD)) {
         if (other.dead || other.faction === u.faction) continue;
         const d = Math.hypot(other.x - u.x, other.z - u.z);
         if (d < nearestD) { nearestD = d; nearest = other; }
@@ -418,8 +464,8 @@ export class BattlefieldSim {
           if (!blocked) {
             u.vx = (nx - u.x) / dt;
             u.vz = (nz - u.z) / dt;
-            u.x = THREE.MathUtils.clamp(nx, -HALF_WORLD + 5, HALF_WORLD - 5);
-            u.z = THREE.MathUtils.clamp(nz, -HALF_WORLD + 5, HALF_WORLD - 5);
+            u.x = clamp(nx, -HALF_WORLD + 5, HALF_WORLD - 5);
+            u.z = clamp(nz, -HALF_WORLD + 5, HALF_WORLD - 5);
             this._clampToBridgeIfOn(u);
           } else {
             // Slide around obstacle smoothly
@@ -451,6 +497,8 @@ export class BattlefieldSim {
         }
       }
 
+      this.spatial.upsert(u);
+
       // 3. Aiming & Firing
       u.cooldown -= dt;
       if (nearest) {
@@ -461,22 +509,24 @@ export class BattlefieldSim {
         u.turretYaw = angleLerp(u.turretYaw, aimYaw, dt * (u.kind === 'mbt' || u.kind === 'spg' ? 2.6 : 5.0));
 
         if (nearestD <= u.range && u.cooldown <= 0) {
-          u.cooldown = u.fireRate * (0.85 + Math.random() * 0.3);
-          const mPos = this.visualFactory.getMuzzleWorldPos(u);
+          u.cooldown = u.fireRate * (0.85 + this.rng.next() * 0.3);
           const tY = getHeight(nearest.x, nearest.z) + (nearest.kind === 'infantry' ? 1.1 : 1.4);
           const dirX = Math.sin(u.turretYaw), dirZ = Math.cos(u.turretYaw);
 
           const fScale = u.kind === 'infantry' ? 0.45 : u.kind === 'ifv' ? 0.85 : u.kind === 'recon' ? 0.65 : 1.35;
-          this.vfx.spawnMuzzleFlash(mPos.x, mPos.y, mPos.z, dirX, dirZ, fScale);
-          this.vfx.spawnTracer(mPos.x, mPos.y, mPos.z, nearest.x + (Math.random() - 0.5) * 1.4, tY, nearest.z + (Math.random() - 0.5) * 1.4, u.faction === 'ally', u.heavy);
-          this.audio.playShot(u.kind);
-          if (u.vis) u.vis.recoil = 1.0;
+          // Snapshot the firing pose rather than reading a stale Three.js transform.
+          this._emit('shot', {
+            pose: { id: u.id, kind: u.kind, x: u.x, z: u.z, yaw: u.yaw, turretYaw: u.turretYaw },
+            target: { x: nearest.x + (this.fxRng.next() - 0.5) * 1.4, y: tY,
+              z: nearest.z + (this.fxRng.next() - 0.5) * 1.4 },
+            dirX, dirZ, scale: fScale, ally: u.faction === 'ally', heavy: u.heavy,
+          });
 
           if (u.splash > 0) {
-            this.detonateShell(nearest.x + (Math.random() - 0.5) * 2.5, nearest.z + (Math.random() - 0.5) * 2.5, u.dmg, u.splash, u.heavy ? 1.15 : 0.72);
+            this.detonateShell(nearest.x + (this.rng.next() - 0.5) * 2.5, nearest.z + (this.rng.next() - 0.5) * 2.5, u.dmg, u.splash, u.heavy ? 1.15 : 0.72);
           } else {
-            // Direct hit chance (cover & range factored)
-            if (Math.random() < 0.78) {
+            // Existing abstract game hit chance; cover and range modifiers are not implemented.
+            if (this.rng.next() < 0.78) {
               this._damageUnit(nearest, u.dmg);
             }
           }
@@ -485,16 +535,12 @@ export class BattlefieldSim {
         u.turretYaw = angleLerp(u.turretYaw, u.yaw, dt * 2.2);
       }
 
-      if (u.vis) {
-        u.vis.ring.visible = (this.selectedUnit === u);
-      }
-      this.visualFactory.updateUnitVisual(u, dt);
     }
 
-    // Update sector capture progress & flag colors
+    // Update sector capture progress
     for (const s of this.sectors) {
       let allyNear = 0, enemyNear = 0;
-      for (const u of this.units) {
+      for (const u of this.spatial.queryRadius(s.x, s.z, 22)) {
         if (u.dead) continue;
         if (Math.hypot(u.x - s.x, u.z - s.z) < 22) {
           if (u.faction === 'ally') allyNear++;
@@ -502,19 +548,14 @@ export class BattlefieldSim {
         }
       }
       if (allyNear !== enemyNear) {
-        s.capture = THREE.MathUtils.clamp(s.capture + (allyNear - enemyNear) * 5.5 * dt, -100, 100);
+        s.capture = clamp(s.capture + (allyNear - enemyNear) * 5.5 * dt, -100, 100);
       }
       const prev = s.owner;
       s.owner = s.capture >= 45 ? 'ally' : s.capture <= -45 ? 'enemy' : 'neutral';
       if (prev !== s.owner && s.owner !== 'neutral') {
-        this.onFeed(s.name + ' secured by ' + (s.owner === 'ally' ? 'Allied Forces' : 'Opposing Forces') + '!', s.owner);
-      }
-      if (s._flagMat) {
-        s._flagMat.color.setHex(s.owner === 'ally' ? 0x4f7396 : s.owner === 'enemy' ? 0x9e4939 : 0x8e8772);
-      }
-      if (s._flagMesh) {
-        s._flagMesh.rotation.y = Math.sin(this.time * 2.6 + s.x) * 0.22;
+        this._feed(s.name + ' secured by ' + (s.owner === 'ally' ? 'Allied Forces' : 'Opposing Forces') + '!', s.owner);
       }
     }
+    return this._visualEvents;
   }
 }
