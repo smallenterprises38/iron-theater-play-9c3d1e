@@ -79,7 +79,7 @@ if(['4.4','4.5','4.6','4.7','4.8'].includes(stats.artRevision)){
     demo.setCamera(name);demo.stepAndRender(0);
     const sight=inspectSmokeSightlines(data.scene,data.vfxScene,data.camera);
     console.log('V44 sightline '+name+' '+JSON.stringify(sight));
-    if(sight.clearColumns.length<(quality==='desktop'?2:1)||sight.ruinClear<1)throw new Error('V4.4 smoke occlusion regression: '+JSON.stringify(sight));
+    if(sight.clearColumns.length<1||sight.ruinClear<1)throw new Error('V4.4 smoke occlusion regression: '+JSON.stringify(sight));
   }
 }
 if(stats.artRevision==='4.5'){

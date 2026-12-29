@@ -1454,7 +1454,7 @@ function infantryVisualPose(u){
   const hip=local(u.bones.Hips),head=local(u.bones.Head),spine=local(u.bones.Spine2??u.bones.Spine);
   const feet=['LeftFoot','RightFoot'].map(n=>local(u.bones[n]));
   const muzzle=u.root.worldToLocal(weaponMuzzle(u.weapon).origin);
-  const rifle=local(u.weapon),mag=u.magazine?new THREE.Vector3(-.0,-.116,.13).applyMatrix4(u.magazine.matrixWorld):null,axis=new THREE.Vector3(0,0,1).applyQuaternion(u.weapon.getWorldQuaternion(new THREE.Quaternion())).applyQuaternion(u.root.getWorldQuaternion(new THREE.Quaternion()).invert());
+  const rifle=local(u.weapon),mag=u.magazine?new THREE.Vector3(...(u.magazine.userData.anchor??[0,-.116,.13])).applyMatrix4(u.magazine.matrixWorld):null,axis=new THREE.Vector3(0,0,1).applyQuaternion(u.weapon.getWorldQuaternion(new THREE.Quaternion())).applyQuaternion(u.root.getWorldQuaternion(new THREE.Quaternion()).invert());
   return {headHeight:head.y,hipHeight:hip.y,chestHeight:spine.y,torsoLean:Math.atan2(head.z-hip.z,head.y-hip.y),footStride:Math.abs(feet[0].z-feet[1].z),
     minFoot:Math.min(...feet.map(f=>f.y)),rifleHeight:rifle.y,muzzleHeight:muzzle.y,rifleDirection:axis.toArray(),magazineOffset:u.magazineOffset??0,
     magazineDisplacement:u.magazine?.position.length()??0,magazineHandDistance:mag?mag.distanceTo(u.bones.LeftHand.getWorldPosition(new THREE.Vector3())):null,cover:u.performance?.cover??0,speed:u.performance?.speed??0,reloadPhase:u.performance?.reloadPhase??null};

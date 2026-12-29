@@ -36,10 +36,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--profiles", nargs="+", choices=list(PROFILES), default=list(PROFILES))
-    parser.add_argument("--models", default="test", choices=["test", "test-lod1", "legacy"])
+    parser.add_argument("--models", default="test-v2", choices=["test", "test-lod1", "test-v2", "test-v2-lod1", "legacy"])
     parser.add_argument("--browser-executable", default="/usr/bin/google-chrome")
     parser.add_argument("--swiftshader", action="store_true")
-    parser.add_argument("--output", type=Path, default=Path("qa/models-test-browser-output"))
+    parser.add_argument("--output", type=Path, default=Path("qa/models-test-v2-browser-output"))
     parser.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -137,6 +137,13 @@ def main():
                             }""")
                             page.screenshot(path=str(args.output / "desktop-squad-closeup.png"), timeout=240000)
 
+                            # Kneeling/cover close-up focused on legs, shins and boots of kneeling rifleman (actor 1 at ~3.55, 3.55) + prone soldier (actor 2 at ~4.95, 4.85)
+                            page.evaluate("""() => {
+                                const d = window.__DEMO__;
+                                d.setCameraPoseForTest([2.35, 0.72, 2.35], [3.65, 0.42, 3.65], 34);
+                            }""")
+                            page.screenshot(path=str(args.output / "desktop-kneel-boots-closeup.png"), timeout=240000)
+
                             # Functional tank verification: turret yaw, gun pitch, track UV scroll, road wheels
                             tank_before = page.evaluate("() => window.__DEMO__.getTankRigDiagnostics()")
                             page.evaluate("() => { window.__DEMO__.setTankDriveForTest(2.5); window.__DEMO__.stepAndRender(1.0); window.__DEMO__.stepAndRender(1.0); }")
@@ -202,13 +209,14 @@ def main():
                         page.close()
 
                     # Quick LOD1 desktop load-time + tris check
-                    if args.models == "test":
+                    if args.models in ("test", "test-v2"):
+                        lod1_preset = "test-v2-lod1" if args.models == "test-v2" else "test-lod1"
                         width, height, dpr = 1280, 720, 2
                         page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=dpr)
                         page.set_default_timeout(240000)
                         errors = observe(page)
                         t0 = time.monotonic()
-                        page.goto(f"{url}/demo.html?quality=desktop&seed={args.seed}&qa=1&models=test-lod1",
+                        page.goto(f"{url}/demo.html?quality=desktop&seed={args.seed}&qa=1&models={lod1_preset}",
                                   wait_until="domcontentloaded", timeout=180000)
                         page.wait_for_function("() => window.__DEMO__?.ready === true", timeout=240000)
                         lod1_ready_s = round(time.monotonic() - t0, 2)

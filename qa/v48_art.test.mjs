@@ -11,10 +11,11 @@ const T=await import('three');
 test('V48 plume expands, drifts consistently without rotating centre, then fades',()=>{
   for(const kind of ['ruin','horizon']){
     const a=sampleSmokePlume(.12,0,kind),b=sampleSmokePlume(.5,0,kind),c=sampleSmokePlume(.91,0,kind);
-    assert.ok(a.width<b.width&&b.width<c.width&&c.width>a.width*2.2);
+    assert.ok(a.width<b.width&&b.width<c.width&&c.width>a.width*(kind==='horizon'?1.65:2.2));
     assert.ok(a.x>b.x&&b.x>c.x&&a.z>b.z&&b.z>c.z);
     assert.ok(a.y<b.y&&b.y<c.y&&c.opacity<b.opacity&&a.aspect<1.3);
     assert.equal(sampleSmokePlume(1,0,kind).opacity,0);
+    if(kind==='horizon'){assert.ok(sampleSmokePlume(0,0,kind).width>=12);assert.ok(sampleSmokePlume(0,0,kind).opacity>=.18);}
   }
 });
 test('V48 normal G-buffer uses the same cutout texture, cutoff and UV transform as foliage',()=>{

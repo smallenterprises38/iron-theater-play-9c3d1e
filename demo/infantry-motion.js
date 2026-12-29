@@ -40,7 +40,7 @@ export function applyInfantryStance(unit,state,time,amount=null,action=null){
   const w=kneel?weight:0;
   const deepWeight=deep?(unit.cfg.pathA?w:Math.max(0,(w-.45)/.55)):0;
   const scale=h.parent.getWorldScale(new THREE.Vector3()).y||.01;
-  h.position.y-=(mix(lean?.12:.09,.47,w)+.30*deepWeight+breath*.006)/scale;
+  h.position.y-=(mix(lean?.12:.09,.47,w)+.335*deepWeight+breath*.006)/scale;
   if(lean){
     h.position.x+=.065/scale*(1-w);
     b.Spine?.rotateZ(-.13*(1-w));

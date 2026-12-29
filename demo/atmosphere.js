@@ -6,20 +6,19 @@ import { terrainHeight } from './slice-layout.js';
 // A seeded panoramic sky: clouds exist in angular space, not screen space.
 export function makeBattleSky(profile='desktop',seed=2026){
   const width=profile==='desktop'?1024:profile==='balanced'?768:512,height=width/2;
-  const rnd=makeRandom(seed+421),grid=new Float32Array(128*128);
+  // True three-dimensional noise sampled on the sphere. No directional
+  // shear or interpolation between displaced 2D slices.
+  const rnd=makeRandom(seed+421),grid=new Float32Array(64*64*64);
   for(let i=0;i<grid.length;i++)grid[i]=rnd();
-  const at=(x,y)=>grid[((y&127)*128)+(x&127)];
-  const noise=(x,y)=>{
-    const a=Math.floor(x),b=Math.floor(y);let u=x-a,v=y-b;
-    u=u*u*(3-2*u);v=v*v*(3-2*v);
-    return (at(a,b)*(1-u)+at(a+1,b)*u)*(1-v)+(at(a,b+1)*(1-u)+at(a+1,b+1)*u)*v;
-  };
-  // Seamless 3D value-noise layers projected from sky direction; unlike the
-  // old highly sheared 2D coordinates these retain rounded billow contours.
+  const at=(x,y,z)=>grid[((z&63)*64+(y&63))*64+(x&63)];
+  const ease=f=>f*f*f*(f*(f*6-15)+10);
+  const lerp=(a,b,t)=>a+(b-a)*t;
   function volume(x,y,z){
-    const iy=Math.floor(y), f=y-iy, k=f*f*(3-2*f);
-    const a=noise(x+iy*17.71,z+iy*31.37),b=noise(x+(iy+1)*17.71,z+(iy+1)*31.37);
-    return a+(b-a)*k;
+    const ix=Math.floor(x),iy=Math.floor(y),iz=Math.floor(z);
+    const u=ease(x-ix),v=ease(y-iy),w=ease(z-iz);
+    const layer=k=>lerp(lerp(at(ix,iy,k),at(ix+1,iy,k),u),
+                         lerp(at(ix,iy+1,k),at(ix+1,iy+1,k),u),v);
+    return lerp(layer(iz),layer(iz+1),w);
   }
   const clamp=x=>Math.max(0,Math.min(1,x)),sm=(a,b,x)=>{const t=clamp((x-a)/(b-a));return t*t*(3-2*t);};
   // Large coherent cumulus silhouettes, with a mostly shared condensation
@@ -77,11 +76,11 @@ export function makeBattleSky(profile='desktop',seed=2026){
       const deck=.44*n0+.27*n1+.17*n2+.085*n3+.035*n4;
       const cloudBase=.025+.046*volume(dx*6+5,0,dz*6+49);
       const lowBank=sm(cloudBase-.06,cloudBase+.005,sy);
-      const billow=sm(.475,.545,deck);
+      const billow=sm(.455,.56,deck);
       const bank=sm(.50,.555,deck+.018)*band*lowBank;
       const wisps=Math.max(billow*low,bank);
       const [cumulusAlpha,cumulusHeight]=cumulus(lon,sy,n2,n3);
-      const deckAlpha=wisps*(.66+.34*sm(.18,.36,sy));
+      const deckAlpha=wisps*(.57+.32*sm(.18,.36,sy));
       const cloud=1-(1-deckAlpha)*(1-cumulusAlpha);
       // Directional depth: shadow from a larger cloud mass as well as local
       // scallops, with a warmer rim on the sun-facing side.
@@ -117,7 +116,7 @@ export function makeHorizonSmoke(scene,map,profile='desktop',seed=2026){
     for(let k=0;k<per;k++){
       const mat=new THREE.SpriteMaterial({map,color:i===1?0x34393c:0x272b2e,transparent:true,opacity:.2,depthWrite:false,fog:true});
       const sprite=new THREE.Sprite(mat);sprite.name='V43 horizon smoke';sprite.userData.effect='horizon-smoke';sprite.userData.column=i;scene.add(sprite);
-      puffs.push({sprite,x,z,y:terrainHeight(x,z),phase:(k+.45)/per,offset:(rng()-.5)*2,spin:(rng()-.5)*.35,i});
+      puffs.push({sprite,x,z,y:terrainHeight(x,z),phase:(k+.45)/per,offset:(rng()-.5)*2.8,spin:(rng()-.5)*.35,i});
     }
   }
   function update(seconds){

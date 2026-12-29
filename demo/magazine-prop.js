@@ -1,11 +1,20 @@
 import * as THREE from 'three';
 
-// Existing GLB has two separate meshes making up the cosmetic magazine.
-// Preserve their geometry, textures and material; animate only their group.
+// Supports both a direct named 'Magazine' child (Model Test v2+) and the legacy
+// GLB's two cosmetic magazine meshes. Preserve geometry, textures and seated rest.
 export function prepareMagazineProp(weapon){
-  const pieces=['geometry_11','geometry_17'].map(n=>weapon.getObjectByName(n));
-  if(pieces.some(p=>!p?.isMesh))return null;
+  const named=weapon.getObjectByName('Magazine');
+  let pieces=null, anchor=[0,-.116,.13];
+  if(named?.isMesh){
+    pieces=[named];
+    anchor=[0,-.119,.005];
+  }else{
+    const legacy=['geometry_11','geometry_17'].map(n=>weapon.getObjectByName(n));
+    if(legacy.every(p=>p?.isMesh))pieces=legacy;
+  }
+  if(!pieces)return null;
   const group=new THREE.Group();group.name='presentation-magazine';
+  group.userData.anchor=anchor;
   weapon.add(group);weapon.updateWorldMatrix(true,true);
   for(const p of pieces)group.attach(p);
   return group;

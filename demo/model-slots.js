@@ -22,6 +22,15 @@ const TEST_INFANTRY_SLOT=Object.freeze({
   proceduralGear:false,
 });
 
+const TEST_V2_INFANTRY_SLOT=Object.freeze({
+  url:'./assets/models/test-v2/soldier_test.glb',
+  nativeClips:Object.freeze({walk:'walk',run:'run'}),
+  externalClips:Object.freeze({}),
+  embeddedWeapon:'M4A1_Carbine',
+  preserveMaterials:true,
+  proceduralGear:false,
+});
+
 export const MODEL_SLOT_PRESETS=Object.freeze({
   legacy:MODEL_SLOTS,
   test:Object.freeze({
@@ -32,9 +41,17 @@ export const MODEL_SLOT_PRESETS=Object.freeze({
     tank:Object.freeze({url:'./assets/models/test/abrams_test_lod1.glb',mode:'articulated',scale:1,baseYaw:.62,groundOffset:-.06,preserveMaterials:true}),
     infantry:TEST_INFANTRY_SLOT,
   }),
+  'test-v2':Object.freeze({
+    tank:Object.freeze({url:'./assets/models/test-v2/abrams_test.glb',mode:'articulated',scale:1,baseYaw:.62,groundOffset:-.092,preserveMaterials:true}),
+    infantry:TEST_V2_INFANTRY_SLOT,
+  }),
+  'test-v2-lod1':Object.freeze({
+    tank:Object.freeze({url:'./assets/models/test-v2/abrams_test_lod1.glb',mode:'articulated',scale:1,baseYaw:.62,groundOffset:-.092,preserveMaterials:true}),
+    infantry:TEST_V2_INFANTRY_SLOT,
+  }),
 });
 
-export const DEFAULT_MODEL_PRESET='test';
+export const DEFAULT_MODEL_PRESET='test-v2';
 
 export function resolveModelSlots(presetName){
   const key=(presetName||DEFAULT_MODEL_PRESET).toLowerCase();
