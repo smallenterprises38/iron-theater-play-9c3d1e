@@ -20,13 +20,13 @@ for(const [name,profile] of Object.entries(PROFILES)){
     vertex:vert('out vec4 vField;out vec4 vSplat;out vec3 vWorldPos;out float vGroundContact;out vec3 vViewPosition;','vField=vec4(.0,.4,.0,1.2);vSplat=vec4(.8,.04,.05,.1);vWorldPos=vec3(x*3.0,0.,y*3.0);vGroundContact=.12;vViewPosition=vec3(x,1.,y);'),
     fragment:start+common+'\nin vec3 vViewPosition;out vec4 fragColor;uniform mat4 viewMatrix;struct Reflected{vec3 indirectDiffuse;};\nvoid main(){vec4 diffuseColor=vec4(1.0);vec3 normal=vec3(0.,1.,0.);float roughnessFactor=.94;Reflected reflectedLight;reflectedLight.indirectDiffuse=vec3(1.0);\n'+body+'\nfragColor=vec4(diffuseColor.rgb*reflectedLight.indirectDiffuse+normal*.00001+roughnessFactor*.00001,1.0);}'});
 }
-for(const opt of [{roof:true},{plaster:true},{ground:true},{interior:true},{}]){
+for(const opt of [{roof:true},{plaster:true},{ground:true},{interior:true},{},{plaster:true,charred:"plaster",plasterTint:[.27,.255,.225,.88]},{charred:"stone"},{charred:"brick"},{charred:"wood"},{interior:true,charred:"floor"},{charred:"trim"},{roof:true,charred:"roof"}]){
   const mat=weatherArchitecture(new THREE.MeshStandardMaterial(),opt);
   const shader={uniforms:{},vertexShader:'#include <common>\n#include <begin_vertex>',fragmentShader:'#include <common>\n/*IT_MAIN*/\n#include <color_fragment>\n#include <normal_fragment_maps>'};
   mat.onBeforeCompile(shader);
   const [common,body]=shader.fragmentShader.replace(/#include <[^>]+>/g,'').split('/*IT_MAIN*/');
-  probes.push({name:'architecture-'+(Object.keys(opt)[0]||'masonry'),
-    vertex:vert('out vec3 itBuildingPos;out vec3 vViewPosition;','itBuildingPos=vec3(x*3.0,y*3.0,0.0);vViewPosition=vec3(x,y,1.0);'),
+  probes.push({name:'architecture-'+(opt.charred?'charred-'+opt.charred:Object.keys(opt)[0]||'masonry'),
+    vertex:vert('out vec3 itBuildingPos;out vec3 vViewPosition;'+(opt.charred?'out vec3 vRuinDims;':''),'itBuildingPos=vec3(x*3.0,y*3.0,0.0);vViewPosition=vec3(x,y,1.0);'+(opt.charred?'vRuinDims=vec3(8.2,7.6,5.45);':'')),
     fragment:start+common+'\nin vec3 vViewPosition;out vec4 fragColor;\nvoid main(){vec4 diffuseColor=vec4(.4,.3,.2,1.);vec3 normal=vec3(0.,0.,1.);\n'+body+'\nfragColor=vec4(diffuseColor.rgb+normal*.00001,1.0);}'});
 }
 const {calibrateVehicleMaterials}=await import('../demo/unit-presentation.js');

@@ -19,19 +19,28 @@ export function makeBattleSky(profile='desktop',seed=2026){
     const lat=(y+.5)/height*Math.PI-Math.PI/2,sy=Math.sin(lat),r=Math.cos(lat);
     for(let x=0;x<width;x++){
       const lon=(x+.5)/width*Math.PI*2-Math.PI,dx=Math.cos(lon)*r,dz=Math.sin(lon)*r;
-      const t=sm(0,.84,sy), cloudFade=sm(-.035,.035,sy);
-      const qx=dx/(Math.max(0,sy)+.24)*3.2+32,qz=dz/(Math.max(0,sy)+.24)*3.2+51;
-      const n=noise(qx,qz)*.56+noise(qx*2.15+11,qz*2.15)*.27+noise(qx*4.7,qz*4.7+9)*.12+noise(qx*9.5+2,qz*9.5)*.05;
-      const bank=noise(dx*8.6+22,dz*8.6+19)*.62+noise(dx*19+15,dz*19+48)*.26+noise(dx*42,dz*42)*.12;
-      const horizon=(1-sm(.08,.27,sy))*sm(-.045,.012,sy);
-      const cloud=Math.max(sm(.37,.64,n)*cloudFade,sm(.27,.67,bank)*horizon);
-      const billow=n*(1-horizon)+bank*horizon;
-      const highlight=sm(.39,.73,billow),sundir=clamp(dx*-.69+sy*.58+dz*.43),glow=Math.pow(sundir,9)*.17;
+      const t=sm(0,.72,sy);
+      // Angular, horizontally stretched layered cloud deck. Vertical structure
+      // intersects the actual 0-18 degree low-camera sky rather than fading
+      // to uniform fog exactly at the horizon.
+      const low=sm(-.065,.025,sy), band=1-sm(.14,.31,sy);
+      const n0=noise(dx*4.9+21,dz*4.9+54+sy*18.0);
+      const n1=noise(dx*10.5+17+sy*11,dz*10.5+42-sy*32);
+      const n2=noise(dx*23+28-sy*17,dz*23+51+sy*65);
+      const n3=noise(dx*48+9+sy*42,dz*48+35-sy*92);
+      const deck=.48*n0+.29*n1+.16*n2+.07*n3;
+      const edges=sm(.38,.60,deck);
+      const cloud=Math.max(edges*low,sm(.41,.69,deck+.11)*band*sm(-.08,.015,sy));
+      const heightLight=sm(.03,.24,sy);
+      // Darker cloud undersides and pale rolling tops; higher-frequency gaps
+      // retain a readable blue-grey horizon even after ACES tone mapping.
+      const shade=sm(.42,.76,deck+.16*heightLight+.12*(n2-.5));
+      const rim=sm(.52,.67,deck)*sm(.40,.72,n1)*.15;
       const i=(y*width+x)*4;
       for(let c=0;c<3;c++){
-        const sky=[170,183,187][c]*(1-t)+[95,133,158][c]*t;
-        const shade=[98,113,126][c]*(1-highlight)+[229,229,218][c]*highlight;
-        data[i+c]=Math.min(255,Math.round(sky*(1-cloud)+shade*cloud+glow*[69,51,25][c]));
+        const sky=[113,142,159][c]*(1-t)+[76,116,146][c]*t;
+        const cloudCol=[65,79,91][c]*(1-shade)+[213,216,210][c]*shade;
+        data[i+c]=Math.max(0,Math.min(255,Math.round(sky*(1-cloud)+cloudCol*cloud+rim*70)));
       }
       data[i+3]=255;
     }
@@ -44,25 +53,25 @@ export function makeBattleSky(profile='desktop',seed=2026){
 
 // Bounded ambient sprites, separate from the existing combat particle pool.
 export function makeHorizonSmoke(scene,map,profile='desktop',seed=2026){
-  const rng=makeRandom(seed+422), sites=[[-15,-87],[39,-102],[95,-27]];
+  const rng=makeRandom(seed+422), sites=[[9,-116],[55,-112],[126,-17]];
   const total=profile==='mobile'?16:profile==='balanced'?24:32,puffs=[];
   for(let i=0;i<sites.length;i++){
     const [x,z]=sites[i],per=Math.floor(total/3)+(i<total%3?1:0);
     for(let k=0;k<per;k++){
-      const mat=new THREE.SpriteMaterial({map,color:i===1?0x656764:0x505456,transparent:true,opacity:.2,depthWrite:false,fog:true});
-      const sprite=new THREE.Sprite(mat);sprite.name='V43 horizon smoke';scene.add(sprite);
+      const mat=new THREE.SpriteMaterial({map,color:i===1?0x34393c:0x272b2e,transparent:true,opacity:.2,depthWrite:false,fog:true});
+      const sprite=new THREE.Sprite(mat);sprite.name='V43 horizon smoke';sprite.userData.effect='horizon-smoke';sprite.userData.column=i;scene.add(sprite);
       puffs.push({sprite,x,z,y:terrainHeight(x,z),phase:(k+.45)/per,offset:(rng()-.5)*2,spin:(rng()-.5)*.35,i});
     }
   }
   function update(seconds){
     for(const p of puffs){
-      const t=(p.phase+seconds*.028)%1,s=3.0+8.8*t;
-      p.sprite.position.set(p.x+t*t*12+p.offset,p.y+2+t*(33+p.i*3),p.z-t*5+p.offset);
-      p.sprite.scale.set(s,s*1.36,1);
+      const t=(p.phase+seconds*.025)%1,s=5.0+11.0*t;
+      p.sprite.position.set(p.x-8*t*t+p.offset,p.y+1.5+t*(36+p.i*2),p.z-t*8+p.offset);
+      p.sprite.scale.set(s,s*1.60,1);
       p.sprite.material.rotation=p.spin+t*.22;
       p.sprite.material.opacity=smokeFade(t)*.32;
     }
   }
-  function smokeFade(t){return Math.min(1,t*9)*Math.min(1,(1-t)*4);}
+  function smokeFade(t){return Math.min(1,t*14)*Math.min(1,(1-t)*6);}
   update(0);return {count:puffs.length,columns:sites.length,update};
 }

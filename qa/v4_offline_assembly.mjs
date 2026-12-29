@@ -70,12 +70,22 @@ if(output){
   const {exportScene}=await import('./v4_static_export.mjs');
   await exportScene(data.scene,data.camera,output);
 }
+if(stats.artRevision==='4.4'){
+  const {inspectSmokeSightlines}=await import('./v44_visibility.mjs');
+  data.camera.aspect=({desktop:1280/720,balanced:1024/768,mobile:852/393})[quality];data.camera.updateProjectionMatrix();
+  for(const name of ['tank','squad']){
+    demo.setCamera(name);demo.stepAndRender(0);
+    const sight=inspectSmokeSightlines(data.scene,data.vfxScene,data.camera);
+    console.log('V44 sightline '+name+' '+JSON.stringify(sight));
+    if(sight.clearColumns.length<(quality==='desktop'?2:1)||sight.ruinClear<1)throw new Error('V4.4 smoke occlusion regression: '+JSON.stringify(sight));
+  }
+}
 const beforeDamage=demo.getStats();
 if(!demo.triggerDestruction()||demo.triggerDestruction()||demo.getStats().ruinedBuildings!==2)throw new Error('V4 structure state swap failed');
 demo.triggerSalvo();demo.stepAndRender(.035);
 const after=demo.getStats();
 if(after.debris>after.debrisLimit||after.particles>after.particleLimit||after.buildings!==beforeDamage.buildings)throw new Error('V4 combat effects budget failed');
-if(beforeDamage.artRevision==='4.3'){
+if(['4.3','4.4'].includes(beforeDamage.artRevision)){
   if(beforeDamage.architectureStyles!==8||beforeDamage.dormers!==3||beforeDamage.porches!==2||beforeDamage.distantSmokeColumns!==3||beforeDamage.ruinSmokePuffs!==({desktop:12,balanced:9,mobile:6}[quality])||after.cannonFlashActive<1)throw new Error('V4.3 presentation stats failed '+JSON.stringify(after));
   demo.stepAndRender(.27);
   if(demo.getStats().cannonFlashActive!==0)throw new Error('V4.3 cannon flash did not expire');

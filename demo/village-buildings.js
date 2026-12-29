@@ -36,13 +36,17 @@ function house(spec,mats){
   const b=(mat,w,h,d,x,y,z,rx=0,ry=0,rz=0)=>fixture(brickBox(w,h,d),mat,x,y,z,rx,ry,rz);
   const {w,d,h,rise,type}=spec, thick=.28;
   const tall=h>4.5, destroyed=type==='ruin';
-  const wall=destroyed&&spec.finish!=='stone'?(mats.ruinPlaster??mats[spec.finish]):mats[spec.finish],roof=mats[spec.roof];
-  const ashlar=mats.quoin??mats.stone, sash=mats.sash??mats.trim,
+  const wall=destroyed?(spec.finish==='stone'?(mats.ruinStone??mats.stone):(mats.ruinPlaster??mats[spec.finish])):mats[spec.finish],
+        roof=destroyed?(mats['burnt-'+spec.roof]??mats[spec.roof]):mats[spec.roof];
+  const brick=destroyed?(mats.burntBrick??mats.brick):mats.brick,wood=destroyed?(mats.burntWood??mats.wood):mats.wood,
+        floor=destroyed?(mats.burntFloor??mats.floor):mats.floor;
+  const ruinTrim=destroyed?(mats.burntTrim??mats.quoin??mats.stone):null;
+  const ashlar=ruinTrim??mats.quoin??mats.stone, sash=ruinTrim??mats.sash??mats.trim,
         shutter=mats['shutter-'+(spec.shutters||'green')]??mats.shutter;
-  const metrics={style:spec.style??type,quoins:0,lintels:0,shutters:0,dormers:0,porches:0,doorPanels:0};
+  const metrics={style:spec.style??type,quoins:0,lintels:0,shutters:0,dormers:0,porches:0,doorPanels:0,openBurntBays:0,burntInteriorPieces:0};
   let doorX=0,doorTop=2.4;
   b(mats.stone,w+.22,.50,d+.22,0,.12,0);
-  b(mats.floor,w-.08,.15,d-.08,0,.36,0);
+  b(floor,w-.08,.15,d-.08,0,.36,0);
   // Wall bays constructed as lintel/sill/pier segments, not glass painted on solid blocks.
   function facade(length,depth,angle,front,damage=false){
     const c=Math.cos(angle),s=Math.sin(angle);
@@ -57,7 +61,7 @@ function house(spec,mats){
           const keep=(j===count-1)?.28:.42, height=level===0?1.15:.66;
           const g=taperWall(span*keep,height,thick,[[-span*keep/2,height*.65],[-span*keep*.22,height],[span*keep*.05,height*.78],[span*keep/2,height*.35]]);
           const fx=cx-span*.30;
-          fixture(g,mats.brick,fx*c+depth*s,y0,-fx*s+depth*c,0,angle);
+          fixture(g,brick,fx*c+depth*s,y0,-fx*s+depth*c,0,angle);
           continue;
         }
         const door=front&&level===0&&j===Math.floor(count/2), garage=door&&(type==='barn'||type==='workshop');
@@ -71,10 +75,12 @@ function house(spec,mats){
         if(sill>0)add(wall,winW,sill,thick,cx,y0+sill/2,depth);
         add(wall,winW,top,thick,cx,y0+sill+openH+top/2,depth);
         const oy=y0+sill+openH/2;
-        if(door){
+        const burntOpening=destroyed&&front&&level===0&&(door||j===0);
+        if(burntOpening)metrics.openBurntBays++;
+        if(door&&!burntOpening){
           add(garage?mats.metal:mats.door,winW-.07,openH-.06,.05,cx,oy,depth-.08);
           // Real recessed panels and rail detail; avoid a flat dark rectangle.
-          const doorMat=garage?mats.wood:mats.door;
+          const doorMat=garage?wood:mats.door;
           const panelCount=garage?8:3;
           for(let k=0;k<panelCount;k++){
             const px=cx-winW*.43+(k+.5)*winW*.86/panelCount;
@@ -86,10 +92,11 @@ function house(spec,mats){
           else add(mats.frame,.055,openH-.12,.07,cx,oy,depth+.015);
           if(!destroyed){add(ashlar,winW+.30,.19,.33,cx,doorTop+.055,depth+.025);metrics.lintels++;}
 
-        } else {
-          const broken=destroyed&&hash(cx,level+.3)>.36;
+        } else if(!door) {
+          const broken=burntOpening||(destroyed&&hash(cx,level+.3)>.36);
           if(!broken)add(mats.glass,winW-.08,openH-.08,.04,cx,oy,depth-.09);
-          else add(mats.dark,winW-.13,openH-.12,.04,cx,oy,depth-.16);
+          else if(!burntOpening) add(mats.dark,winW-.13,openH-.12,.04,cx,oy,depth-.16);
+          // Street-level burned openings are actual holes, not black rectangles.
           for(const sgn of [-1,1]){
             add(sash,.085,openH+.08,.14,cx+sgn*winW*.5,oy,depth+.065);
             add(sash,winW+.13,.085,.14,cx,oy+sgn*openH*.5,depth+.065);
@@ -98,7 +105,7 @@ function house(spec,mats){
           if(!broken)add(mats.frame,winW-.04,.045,.055,cx,oy+.07,depth+.015);
           add(ashlar,winW+.29,.13,.43,cx,y0+sill-.04,depth+.08);
           if(!destroyed||!damage){
-            const lintel=spec.finish==='brick'?mats.brick:ashlar;
+            const lintel=spec.finish==='brick'?brick:ashlar;
             add(lintel,winW+.30,.19,.34,cx,y0+sill+openH+.095,depth+.06);
             metrics.lintels++;
             // Sill drip edge gives a narrow shadow rather than a painted line.
@@ -131,16 +138,31 @@ function house(spec,mats){
   facade(d,w/2,Math.PI/2,false,false);facade(d,w/2,-Math.PI/2,false,destroyed);
   if(tall){
     const fw=destroyed?w*.56:w-.44;
-    b(mats.floor,fw,.20,d-.42,destroyed?-w*.22:0,2.75,0);
+    b(floor,fw,.20,d-.42,destroyed?-w*.22:0,2.75,0);
     if(destroyed){
       for(let j=0;j<Math.ceil((d-.55)/.27);j++){
         const z=-d*.5+.36+j*.27, len=fw-.08+hash(z,w)*.24;
-        b(mats.wood,len,.055,.23,-w*.22,2.88,z);
+        b(wood,len,.055,.23,-w*.22,2.88,z);
       }
     }
     if(destroyed){
-      for(let k=0;k<9;k++)b(mats.wood,.11,.14,d-.28,-w*.44+k*.43,2.68,0);
-      for(let k=0;k<4;k++)b(mats.wood,1.7,.12,.16,w*.15+k*.37,2.62-k*.32,.4+k*.45,0,0,-.27);
+      for(let k=0;k<9;k++)b(wood,.11,.14,d-.28,-w*.44+k*.43,2.68,0);
+      for(let k=0;k<4;k++)b(wood,1.7,.12,.16,w*.15+k*.37,2.62-k*.32,.4+k*.45,0,0,-.27);
+    }
+  }
+  if(destroyed){
+    // Fallen rafters and short lath/brick fragments remain INSIDE the shell.
+    // One batch per material; no individual debris draw calls.
+    for(let i=0;i<18;i++){
+      const x=-w*.39+hash(i,8)*w*.78,z=-d*.35+hash(i,16)*d*.70;
+      b(wood,.60+hash(i,7)*1.25,.075,.09,x,.49+hash(i,4)*.06,z,0,hash(i,5)*Math.PI,.05);
+      b(brick,.22+hash(i,3)*.17,.09,.13,x*.89,.48,z*.92,.17,hash(i,12)*Math.PI,.12);
+      metrics.burntInteriorPieces+=2;
+    }
+    for(let i=0;i<5;i++){
+      const x=w*.18+i*w*.045;
+      b(wood,1.35,.13,.15,x,.85+i*.20,-d*.13+i*.31,.12,.17,-.55);
+      metrics.burntInteriorPieces++;
     }
   }
   // Gabled roof with gutters, exposed rafters and broken roof on the damaged house.
@@ -150,27 +172,27 @@ function house(spec,mats){
     const width=destroyed?(sign===1?w*.47:w*.72):w+.66;
     const rx=destroyed?(-w*.5+width*.5-.16):0;
     b(roof,width,.135,roofLen+.12,rx,roofY+.055,sign*half*.5,sign*slope);
-    b(mats.wood,width,.13,.13,rx,eaveY-.015,sign*half);
+    b(wood,width,.13,.13,rx,eaveY-.015,sign*half);
     b(mats.metal,width,.095,.105,rx,eaveY-.10,sign*(half+.07));
     if(!destroyed)b(mats.metal,.085,h-.2,.09,w*.44,(eaveY-.2)*.5,sign*(half-.13));
   }
   fixture(gable(d,rise,.24),wall,-w/2,h,0,0,-Math.PI/2);
   // Raking fascia follows the same roof profile on both gable ends.
   for(const end of [-1,1]) if(end===-1||!destroyed){
-    for(const sign of [-1,1])b(mats.wood,.11,.14,roofLen+.12,end*(w*.5+.27),roofY+.015,sign*half*.5,sign*slope);
+    for(const sign of [-1,1])b(wood,.11,.14,roofLen+.12,end*(w*.5+.27),roofY+.015,sign*half*.5,sign*slope);
   }
   if(!destroyed)fixture(gable(d,rise,.24),wall,w/2,h,0,0,Math.PI/2);
   else {
     for(let j=0;j<6;j++){
       const x=-w*.33+j*w*.15;
-      for(const sign of [-1,1])b(mats.wood,.13,.17,roofLen,x,roofY-.12,sign*half*.5,sign*slope);
+      for(const sign of [-1,1])b(wood,.13,.17,roofLen,x,roofY-.12,sign*half*.5,sign*slope);
     }
     // A fractured gable remnant and roof debris, rather than a texture-only state.
-    fixture(taperWall(d,rise,.28,[[-d/2,.25],[-d*.31,1.4],[-d*.14,.38],[0,.65],[d*.30,.21],[d/2,.10]]),mats.brick,w/2,h,0,0,Math.PI/2);
+    fixture(taperWall(d,rise,.28,[[-d/2,.25],[-d*.31,1.4],[-d*.14,.38],[0,.65],[d*.30,.21],[d/2,.10]]),brick,w/2,h,0,0,Math.PI/2);
   }
   b(roof,destroyed?w*.54:w+.60,.16,.19,destroyed?-w*.23:0,h+rise+.08,0);
   if(type!=='barn'){
-    b(mats.brick,.59,1.35,.61,-w*.28,h+rise*.7+.67,-d*.13);
+    b(brick,.59,1.35,.61,-w*.28,h+rise*.7+.67,-d*.13);
     b(mats.stone,.72,.10,.72,-w*.28,h+rise*.7+1.37,-d*.13);
   }
   // Gabled roof dormers differ by plot. Their front wall is above the main
@@ -186,7 +208,7 @@ function house(spec,mats){
         b(dormerMat,.11,dh,dd,x+sign*(dw*.5-.05),base+dh*.42,z-dd*.5);
         const ds=Math.atan2(dr,dw*.5),len=(dw*.5+.12)/Math.cos(ds);
         b(roof,len,.095,dd+.25,x+sign*(dw*.5+.12)*.5,base+dh+dr*.45,z-dd*.5+.03,0,0,-sign*ds);
-        b(mats.wood,.07,.07,dd+.25,x+sign*(dw*.5+.10),base+dh-.045,z-dd*.5+.03);
+        b(wood,.07,.07,dd+.25,x+sign*(dw*.5+.10),base+dh-.045,z-dd*.5+.03);
       }
       b(mats.glass,.58,.50,.045,x,base+.35,z+.075);
       b(sash,.07,.60,.055,x-.33,base+.35,z+.105);
@@ -204,20 +226,25 @@ function house(spec,mats){
   if(!destroyed&&spec.porch){
     const eave=doorTop+.20,z=d/2+.42;
     b(roof,1.72,.10,.86,doorX,eave,z,.20);
-    b(mats.wood,1.68,.105,.09,doorX,eave-.11,d/2+.79);
+    b(wood,1.68,.105,.09,doorX,eave-.11,d/2+.79);
     for(const sign of [-1,1]){
-      b(mats.wood,.12,eave-.23,.12,doorX+sign*.69,(eave+.13)*.5,d/2+.70);
+      b(wood,.12,eave-.23,.12,doorX+sign*.69,(eave+.13)*.5,d/2+.70);
       b(ashlar,.23,.20,.23,doorX+sign*.69,.19,d/2+.70);
     }
     metrics.porches++;
   }
   if(!destroyed&&type!=='barn'){
-    b(mats.brick,.24,.22,.24,-w*.28-.12,h+rise*.7+1.53,-d*.13);
-    b(mats.brick,.24,.22,.24,-w*.28+.12,h+rise*.7+1.53,-d*.13);
+    b(brick,.24,.22,.24,-w*.28-.12,h+rise*.7+1.53,-d*.13);
+    b(brick,.24,.22,.24,-w*.28+.12,h+rise*.7+1.53,-d*.13);
   }
   for(const [mat,geos] of pools){
     const merged=mergeGeometries(geos,false); if(!merged)throw new Error('incompatible village geometry');
     for(const g of geos)g.dispose();
+    if(destroyed){
+      const size=new Float32Array(merged.attributes.position.count*3);
+      for(let i=0;i<size.length;i+=3){size[i]=w;size[i+1]=d;size[i+2]=h;}
+      merged.setAttribute('aRuinDims',new THREE.BufferAttribute(size,3));
+    }
     const mesh=new THREE.Mesh(merged,mat);mesh.castShadow=true;mesh.receiveShadow=true;root.add(mesh);
   }
   root.position.set(spec.x,terrainHeight(spec.x,spec.z)-.10,spec.z);
@@ -227,22 +254,34 @@ export function buildVillage(scene,mats){
   const roots=BUILDINGS.map(b=>house(b,mats));roots.forEach(x=>scene.add(x));return roots;
 }
 
+// Local anchor positions use the exact same street-facing wall bay layout.
+// Window fire is just behind its sill; door embers remain behind the threshold.
+export function ruinEffectAnchors(root,spec=BUILDINGS.find(b=>b.id===root.name)){
+  const count=Math.max(2,Math.round(spec.w/2.35)),span=spec.w/count;
+  const wx=-spec.w/2+span*.5,dx=-spec.w/2+span*(Math.floor(count/2)+.5);
+  root.updateMatrixWorld(true);
+  const local=[new THREE.Vector3(wx,1.25,spec.d/2-.62),new THREE.Vector3(dx,.54,spec.d/2-.85),new THREE.Vector3(wx+.13,1.32,spec.d/2-.96)];
+  return {pockets:local.map(p=>root.localToWorld(p)),vent:root.localToWorld(new THREE.Vector3(spec.w*.20,spec.h+.16,spec.d*.07))};
+}
+
 // Surface weathering uses world-independent local coordinates; no extra texture
 // fetches or post-processing needed. Remains a standard PBR material.
-export function weatherArchitecture(material,{roof=false,plaster=false,ground=false,interior=false,plasterTint=null}={}){
+export function weatherArchitecture(material,{roof=false,plaster=false,ground=false,interior=false,plasterTint=null,charred=false}={}){
   const mode=roof?'roof':plaster?'plaster':ground?'ground':interior?'interior':'masonry';
-  material.customProgramCacheKey=()=>`it-v43-weather-${mode}`;
+  material.customProgramCacheKey=()=>`it-v44-weather-${mode}-${charred||"clean"}`;
   material.onBeforeCompile=shader=>{
     const tint=plasterTint??[.40,.32,.22,0];
     shader.uniforms.itRenderTint={value:new THREE.Vector4(...tint)};
     // Local building coordinates are metric; ground uses instance-transformed world
     // coordinates so neighbouring paving slabs are not identical.
-    shader.vertexShader=shader.vertexShader.replace('#include <common>','#include <common>\nvarying vec3 itBuildingPos;').replace('#include <begin_vertex>',`#include <begin_vertex>
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>\nvarying vec3 itBuildingPos;${charred?'\nattribute vec3 aRuinDims; varying vec3 vRuinDims;':''}`).replace('#include <begin_vertex>',`#include <begin_vertex>
       itBuildingPos=transformed;
+      ${charred?'vRuinDims=aRuinDims;':''}
       ${ground?'#ifdef USE_INSTANCING\nitBuildingPos=(instanceMatrix*vec4(transformed,1.0)).xyz;\n#endif':''}`);
     shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
 varying vec3 itBuildingPos;
 uniform vec4 itRenderTint;
+${charred?'varying vec3 vRuinDims;':''}
 float itBHash(vec2 q){q=fract(q*vec2(123.4,456.7));q+=dot(q,q+45.3);return fract(q.x*q.y);}
 float itBNoise(vec2 q){vec2 i=floor(q),f=fract(q);f=f*f*(3.0-2.0*f);return mix(mix(itBHash(i),itBHash(i+vec2(1.,0.)),f.x),mix(itBHash(i+vec2(0.,1.)),itBHash(i+vec2(1.)),f.x),f.y);}
 vec2 itWallUV(vec3 p){
@@ -294,6 +333,33 @@ float itPlasterGrain(vec2 q){
         diffuseColor.rgb*=.72+itBuildingGrain*.42;
         diffuseColor.rgb*=1.0-itBuildingBlotch*.24-itBuildingDamp*.24-itRain*.18;
       `}
+      ${charred?`
+      // Grounded soot follows real wall-bay width and story height.
+      vec3 itFace=abs(cross(dFdx(itBuildingPos),dFdy(itBuildingPos)));
+      bool itEndWall=itFace.x>itFace.z;
+      float itWallW=max(1.,itEndWall?vRuinDims.y:vRuinDims.x);
+      float itWallX=itEndWall?itBuildingPos.z:itBuildingPos.x;
+      float itWallDepth=itEndWall?vRuinDims.x:vRuinDims.y;
+      float itSpan=itWallW/max(2.,floor(itWallW/2.35+.5));
+      float itBayDist=abs(fract((itWallX+itWallW*.5)/itSpan)-.5)*itSpan;
+      float itStory=max(1.,(vRuinDims.z-.42)/(vRuinDims.z>4.5?2.:1.));
+      float itWindowTop=.42+.78+min(1.48,itStory*.60);
+      float itY=itBuildingPos.y;
+      float itDy0=itY-itWindowTop,itDy1=itY-itWindowTop-itStory;
+      float itSootHeight=max(smoothstep(-.30,.06,itDy0)*(1.-smoothstep(.45,1.55,itDy0)),smoothstep(-.30,.06,itDy1)*(1.-smoothstep(.45,1.55,itDy1)));
+      float itSootNoise=itBNoise(vec2(itWallX*5.7,itY*.92));
+      float itSootWidth=1.-smoothstep(.23,.99,itBayDist+(itSootNoise-.5)*.37);
+      float itSoot=itSootHeight*itSootWidth*(.56+.44*itSootNoise);
+      float itInset=itWallDepth*.5-abs(itEndWall?itBuildingPos.x:itBuildingPos.z);
+      float itInterior=smoothstep(.02,.16,itInset);
+      float itAsh=itBNoise(itBQ*5.1)*.52+itBNoise(itBQ*.83)*.48;
+      float itCharring=clamp(itSoot*.87+itInterior*.25+smoothstep(.47,.80,itAsh)*.35,0.,.92);
+      diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.022,.021,.019)*(.64+itBuildingGrain*.70),itCharring);
+      ${charred==='wood'?`
+      float itWoodCrack=smoothstep(.42,.75,itBNoise(vec2(itBQ.x*3.,itBQ.y*37.)));
+      diffuseColor.rgb*=.72-itWoodCrack*.40;
+      `:''}
+      `:''}
       `);
     if(plaster||ground){
       // A low-amplitude height gradient adds micro relief where the base plaster

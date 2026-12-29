@@ -11,7 +11,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { PROFILES, resolveQuality, renderPixelRatio, shadowMapSize, terrainAxis, particleSlot, makeRandom } from './render-quality.js';
 import { attachTerrainMaterial } from './terrain-material.js';
 import { SLICE, BUILDINGS, terrainHeight, roadEW, roadNS, roadDist, layerWeights, groundContact, hash, noise, fbm as terrainFbm, inBuilding, fieldChannels } from './slice-layout.js';
-import { buildVillage, weatherArchitecture, damageVillageBuilding } from './village-buildings.js';
+import { buildVillage, weatherArchitecture, damageVillageBuilding, ruinEffectAnchors } from './village-buildings.js';
 import { buildWoodland, buildMeadow } from './village-vegetation.js';
 import { calibrateVehicleMaterials, attachAbramsTurret, weaponMuzzle, captureRestPose, applyCoverPose } from './unit-presentation.js';
 import { makeContactTexture, createContactShadow, projectContactShadow, addVehicleContacts } from './contact-shadow.js';
@@ -73,8 +73,8 @@ wrap.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = makeBattleSky(qualityKey,seed);
-scene.backgroundIntensity=.92;
-scene.fog = new THREE.FogExp2(0xa2adb1, 0.0031);
+scene.backgroundIntensity=.88;
+scene.fog = new THREE.FogExp2(0x899aa3, 0.0028);
 
 const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.25, 320);
 camera.position.set(-20.5, 22.0, 22.5);
@@ -507,12 +507,12 @@ class CombatVFX {
 
   spawnExplosion(pos, scale = 1.0, addCrater = true) {
     // Bright, short-lived fiery explosion core
-    this.spawnSprite(this.texFlash, pos.clone().add(new THREE.Vector3(0, 0.9, 0)), new THREE.Vector3(0, 0.8, 0), 1.45 * scale, 3.4 * scale, 0.14, 0xfff0c0, 1.0, true, 0.88, 0.3);
+    this.spawnSprite(this.texFlash, pos.clone().add(new THREE.Vector3(0, 0.9, 0)), new THREE.Vector3(0, 0.8, 0), 0.68 * scale, 1.45 * scale, 0.095, 0xffd9a6, .65, true, 0.88, 0.3);
     for (let i = 0; i < detailCount(6); i++) {
       const off = new THREE.Vector3((random() - 0.5) * 1.3 * scale, 0.5 + random() * 1.1 * scale, (random() - 0.5) * 1.3 * scale);
       this.spawnSprite(this.texFire, pos.clone().add(off),
         new THREE.Vector3((random() - 0.5) * 2.2, 2.0 + random() * 2.2, (random() - 0.5) * 2.2),
-        1.1 * scale, 2.85 * scale, 0.55 + random() * 0.35, i % 2 === 0 ? 0xff9a2e : 0xffc855, 0.95, true, 0.92, 0.6);
+        0.54 * scale, 1.65 * scale, 0.16 + random() * 0.16, i % 2 === 0 ? 0xd7803b : 0xe9a962, 0.54, false, 0.92, 0.6);
     }
     // Soft sunlit dusty warm-grey billowing smoke clouds (CoH3 style — NO harsh black dots!)
     const smokeTints = [0xbdb4a5, 0xa59c8e, 0xc9c0b0, 0x8f8679, 0x777067];
@@ -535,9 +535,9 @@ class CombatVFX {
     for (let i = 0; i < detailCount(4); i++) {
       this.spawnSprite(this.texFire, pos.clone().add(new THREE.Vector3((random() - 0.5) * 1.2, 0.6 + random() * 0.8, (random() - 0.5) * 1.2)),
         new THREE.Vector3((random() - 0.5) * 1.8, 1.8 + random() * 1.5, (random() - 0.5) * 1.8),
-        0.7 * scale, 1.9 * scale, 0.45, 0xffb84d, 0.85, true, 0.92, 0.4);
+        0.07 * scale, .19 * scale, 0.22, 0xc98d4b, 0.45, false, 0.92, 0.4);
     }
-    this.pulseLight(pos.clone().add(new THREE.Vector3(0, 1.8, 0)), 0xff8e30, 26 * scale, 30, 0.45);
+    this.pulseLight(pos.clone().add(new THREE.Vector3(0, 1.8, 0)), 0xd4864b, 6 * scale, 7, 0.16);
 
     // Short-lived masonry and earth fragments add true 3D motion to the
     // visual explosion. Shared mesh geometry/material; fixed per-profile cap.
@@ -669,8 +669,8 @@ const audio = new CombatAudio();
 // ============================================================================
 const CAM_PRESETS = {
   overview: { pos: new THREE.Vector3(-39, 43, 45), target: new THREE.Vector3(0, 0.8, -4) },
-  tank:     { pos: new THREE.Vector3(-11.4, 3.9, 5.9),   target: new THREE.Vector3(-2.2, 1.55, -0.3) },
-  squad:    { pos: new THREE.Vector3(3.4, 2.6, 8.5),    target: new THREE.Vector3(4.2, 1.05, 2.8) },
+  tank:     { pos: new THREE.Vector3(-12.5, 4.0, 7.0),   target: new THREE.Vector3(-1.1, 2.25, -0.6),fov:49 },
+  squad:    { pos: new THREE.Vector3(2.4, 3.0, 10.0),    target: new THREE.Vector3(4.0, 1.9, 1.5),fov:50 },
   village:  { pos: new THREE.Vector3(-12.0, 16.8, 19.5),  target: new THREE.Vector3(3.8, 1.3, -4.0) },
   combat:   { pos: new THREE.Vector3(-5.2, 12.8, 16.2),   target: new THREE.Vector3(8.8, 2.6, -7.2) },
 };
@@ -678,8 +678,8 @@ let camLerp = null;
 function setCamera(name, instant = false) {
   const p = CAM_PRESETS[name]; if (!p) return;
   document.querySelectorAll('.cam-btn').forEach(b => b.classList.toggle('active', b.dataset.cam === name));
-  if (instant) { camera.position.copy(p.pos); controls.target.copy(p.target); controls.update(); camLerp = null; }
-  else camLerp = { pos: p.pos.clone(), target: p.target.clone(), t: 0 };
+  if (instant) { camera.position.copy(p.pos); controls.target.copy(p.target); camera.fov=p.fov??38;camera.updateProjectionMatrix();controls.update(); camLerp = null; }
+  else camLerp = { pos: p.pos.clone(), target: p.target.clone(), fov:p.fov??38, t: 0 };
 }
 
 // ============================================================================
@@ -691,10 +691,10 @@ let burningLight = null;
 let contactTexture = null;
 let ready = false;
 let villageRoots=[],villageMats=null;
-const visualStats={artRevision:"4.3",detailWidth:SLICE.half*2,landscapeWidth:SLICE.visualHalf*2,buildings:0,ruinedBuildings:0,treeCount:0,treeTriangles:0,grassTufts:0,turretParts:0};
+const visualStats={artRevision:"4.4",detailWidth:SLICE.half*2,landscapeWidth:SLICE.visualHalf*2,buildings:0,ruinedBuildings:0,treeCount:0,treeTriangles:0,grassTufts:0,turretParts:0};
 function refreshArchitectureStats(){
   const metrics=villageRoots.map(r=>r.userData.architecture||{});
-  for(const key of ['quoins','lintels','shutters','dormers','porches','doorPanels'])visualStats[key]=metrics.reduce((sum,m)=>sum+(m[key]||0),0);
+  for(const key of ['quoins','lintels','shutters','dormers','porches','doorPanels','openBurntBays','burntInteriorPieces'])visualStats[key]=metrics.reduce((sum,m)=>sum+(m[key]||0),0);
   visualStats.architectureStyles=new Set(metrics.map(m=>m.style)).size;
 }
 
@@ -752,11 +752,11 @@ async function init() {
     loadGLB('./demo/assets/v4_rock_lod.glb'),loadTex('./assets/textures/vfx_grass_card.png',true)
   ]);
   const battleTex=makeBattleEffectTextures(seed);
-  ambientSmoke=makeHorizonSmoke(vfxScene,battleTex.smoke,qualityKey,seed);
+  ambientSmoke=makeHorizonSmoke(vfxScene,battleTex.soot,qualityKey,seed);
   visualStats.distantSmokePuffs=ambientSmoke.count;
   visualStats.distantSmokeColumns=ambientSmoke.columns;
   visualStats.skyWidth=scene.background.image.width;
-  vfx=new CombatVFX({smoke:battleTex.smoke,fire:battleTex.flame,flash:vfxFlash,crater:vfxCrater,cannonFlash:battleTex.flash});
+  vfx=new CombatVFX({smoke:battleTex.smoke,fire:battleTex.burst,flash:vfxFlash,crater:vfxCrater,cannonFlash:battleTex.flash});
   const material=(map,normalMap,arm,color,roughness=.92,normalScale=.50)=>new THREE.MeshStandardMaterial({map,normalMap,roughnessMap:arm,aoMap:arm,color,roughness,metalness:0,normalScale:new THREE.Vector2(normalScale,normalScale),envMapIntensity:.35});
   const weatheredStoneMat=material(stoneD,stoneN,stoneA,0xbfb8a3,.95,.50);
   const weatheredWoodMat=material(barkD,barkN,null,0x897560,.96,.32);
@@ -764,7 +764,14 @@ async function init() {
   const villageMaterials={
     cream:material(beigeD,beigeN,beigeA,0xd3c5a9,.97,.48),
     ochre:material(beigeD,beigeN,beigeA,0xc0bba7,.97,.48),
-    ruinPlaster:material(beigeD,beigeN,beigeA,0xb7a078,.97,.48),
+    ruinPlaster:material(beigeD,beigeN,beigeA,0xaaa19a,.98,.46),
+    ruinStone:material(stoneD,stoneN,stoneA,0x85827b,.99,.53),
+    burntBrick:material(brickD,brickN,brickA,0x867c76,.98,.61),
+    burntWood:material(barkD,barkN,null,0x4a4640,.99,.48),
+    burntFloor:material(beigeD,stoneN,beigeA,0x65625b,.99,.40),
+    burntTrim:material(beigeD,beigeN,beigeA,0x8c8981,.99,.42),
+    'burnt-clay':material(clayD,clayN,clayA,0x737371,.98,.38),
+    'burnt-slate':material(slateD,slateN,slateA,0x747574,.98,.45),
     quoin:material(beigeD,beigeN,beigeA,0xc6c0a9,.96,.36),
     dormer:material(beigeD,beigeN,beigeA,0xd1c9b3,.96,.42),
     sash:plain(0xbcb8a1,.87),
@@ -781,8 +788,15 @@ async function init() {
     shutter:plain(0x7d8b7b,.9),dark:plain(0x282821,.99),
     glass:plain(0x49575b,.23,.14)
   };
-  const palette={cream:[.48,.45,.36,.78],ochre:[.39,.40,.34,.78],ruinPlaster:[.28,.19,.12,.48],quoin:[.49,.46,.36,.78],dormer:[.43,.42,.34,.82]};
+  const palette={cream:[.48,.45,.36,.78],ochre:[.39,.40,.34,.78],quoin:[.49,.46,.36,.78],dormer:[.43,.42,.34,.82]};
   for(const [key,plasterTint] of Object.entries(palette))weatherArchitecture(villageMaterials[key],{plaster:true,plasterTint});
+  weatherArchitecture(villageMaterials.ruinPlaster,{plaster:true,plasterTint:[.27,.255,.225,.88],charred:'plaster'});
+  weatherArchitecture(villageMaterials.ruinStone,{charred:'stone'});
+  weatherArchitecture(villageMaterials.burntBrick,{charred:'brick'});
+  weatherArchitecture(villageMaterials.burntWood,{charred:'wood'});
+  weatherArchitecture(villageMaterials.burntFloor,{interior:true,charred:'floor'});
+  weatherArchitecture(villageMaterials.burntTrim,{charred:'trim'});
+  for(const key of ['burnt-clay','burnt-slate'])weatherArchitecture(villageMaterials[key],{roof:true,charred:'roof'});
   for(const key of ['shutter-blue','shutter-green','shutter-wood','sash'])weatherArchitecture(villageMaterials[key]);
   for(const key of ["stone","brick"])weatherArchitecture(villageMaterials[key]);
   weatherArchitecture(villageMaterials.floor,{interior:true});
@@ -1048,12 +1062,14 @@ async function init() {
     scene.add(beam);
   }
 
-  // Flickering warm fire light at the NE burning wreck / barricade
-  burningPos.y = getTerrainHeight(burningPos.x, burningPos.z) + 0.2;
-  burningLight = new THREE.PointLight(0xff8c2b, 4.8, 12, 1.5);
-  burningLight.position.set(burningPos.x, burningPos.y + 1.4, burningPos.z);
+  // Embers retreat into physically open street-facing bays; the persistent
+  // light cannot spill across the yard. Smoke vents from the collapsed roof.
+  const ruin=villageRoots.find(r=>r.name==='ruined-house'),anchors=ruinEffectAnchors(ruin);
+  burningPos.copy(anchors.pockets[1]);
+  burningLight = new THREE.PointLight(0xb86737, .68, 2.0, 2.0);
+  burningLight.position.copy(burningPos).add(new THREE.Vector3(0,.27,-.32));
   scene.add(burningLight);
-  ruinFire=makeRuinFire(vfxScene,battleTex,qualityKey,burningPos,seed);
+  ruinFire=makeRuinFire(vfxScene,battleTex,qualityKey,burningPos,seed,anchors);
   visualStats.ruinSmokePuffs=ruinFire.smokeCount;visualStats.ruinFlameSprites=ruinFire.flameCount;
 
   // --------------------------------------------------------------------------
@@ -1096,7 +1112,7 @@ async function init() {
     model.position.sub(new THREE.Vector3(center.x,box.min.y,center.z));wrap.scale.setScalar(sc);wrap.position.set(x,terrainHeight(x,z)-.025,z);wrap.rotation.y=x*.7;enableShadows(wrap,false,true,.4);scene.add(wrap);
   });
   recalculateSceneTriangles();
-  vfx.spawnExplosion(new THREE.Vector3(8.0,getTerrainHeight(8,-5.2),-5.2),.72,true);
+  // No artificial startup explosion: the original terrain already contains this impact.
   updateStatsLabel();
   setProgress(100, 'Ready');
   setTimeout(() => loaderEl.classList.add('done'), 180);
@@ -1302,7 +1318,7 @@ function advanceDemo(dt) {
     }
 
     // Flickering fire light & billowing sunlit dusty smoke
-    if (burningLight) burningLight.intensity = 4.5 + Math.sin(elapsed * 19) * 1.2 + Math.cos(elapsed * 31) * .8;
+    if (burningLight) burningLight.intensity = .62 + Math.sin(elapsed * 13) * .12 + Math.cos(elapsed * 23) * .07;
     vfx.spawnDriftingDustHaze(new THREE.Vector3(3.5, 0.8, -3.5), dt);
 
     nextCannon -= dt;
@@ -1319,8 +1335,9 @@ function advanceDemo(dt) {
     const k = 1 - Math.pow(1 - camLerp.t, 3);
     camera.position.lerp(camLerp.pos, k * 0.18 + 0.02);
     controls.target.lerp(camLerp.target, k * 0.18 + 0.02);
+    camera.fov=THREE.MathUtils.lerp(camera.fov,camLerp.fov,k*.18+.02);camera.updateProjectionMatrix();
     if (camLerp.t >= 1) {
-      camera.position.copy(camLerp.pos); controls.target.copy(camLerp.target); camLerp = null;
+      camera.position.copy(camLerp.pos); controls.target.copy(camLerp.target); camera.fov=camLerp.fov;camera.updateProjectionMatrix();camLerp = null;
     }
   }
   controls.update();

@@ -35,18 +35,31 @@ export function makeBattleEffectTextures(seed=2026){
     const shade=clamp(.65+.22*n+.12*y-.10*d);
     return [shade,shade*.985,shade*.96,alpha];
   });
-  const flame=rgbaTexture(96,128,'V43 flame tongues',(u,v)=>{
-    const x=(u-.5)*2;let d=0;
-    for(const [offset,height,width,phase] of [[-.27,.79,.38,1.3],[.08,.97,.43,0],[.35,.61,.29,3.8]]){
-      const t=v/height;if(t>1)continue;
-      const center=offset*(.65+t*.65)+Math.sin(t*7+phase)*t*.16;
-      const taper=width*(1-.86*t)*(.88+.12*Math.sin(t*13+phase));
-      d=Math.max(d,(1-Math.abs(x-center)/Math.max(.025,taper))*smooth(1,.75,t));
-    }
-    const n=noise(u*17,v*19);
-    const a=smooth(.04,.31,d+(n-.5)*.09)*smooth(0,.045,v);
-    const hot=smooth(.25,.78,d)*(1-.66*v);
-    return [1,mix(.29,.98,hot),mix(.025,.69,hot*hot),a];
+  // Soft, turbulent incandescent pockets, not illustrated flame silhouettes.
+  // Keep the density smooth in the centre and dissipate at every card edge.
+  const hotCloud=(name,seedShift,elongated)=>rgbaTexture(128,128,name,(u,v)=>{
+    const x=(u-.5)*2,y=(v-.5)*2;
+    const nx=noise(u*9+seedShift,v*11)*.62+noise(u*24,v*29+seedShift)*.38;
+    const px=x+.18*(noise(u*8,v*8+9)-.5),py=y+.24*(noise(u*9+7,v*7)-.5);
+    const blob=(a,b,rx,ry)=>Math.exp(-(((px-a)/rx)**2+((py-b)/ry)**2));
+    const d=Math.max(blob(-.20,-.26,.43,.45),blob(.18,-.21,.38,.49),
+      blob(.01,.18,.43,elongated?.62:.42),blob(-.31,.10,.26,.33));
+    const ramp=smooth(.08,.72,d+(nx-.5)*.24);
+    const edge=(1-smooth(.70,.98,Math.max(Math.abs(x),Math.abs(y))));
+    const hot=smooth(.34,.89,d)*(.65+.35*nx);
+    return [mix(.60,.99,hot),mix(.10,.60,hot),mix(.025,.19,hot),ramp*edge*.94];
+  });
+  const flame=hotCloud('V44 turbulent incandescent cloud',6,true);
+  const burst=hotCloud('V44 short-lived impact core',21,false);
+  // Denser charcoal billow for sustained smoke; non-additive, with soft edges.
+  const soot=rgbaTexture(128,128,'V44 charcoal billow',(u,v)=>{
+    const x=u*2-1,y=v*2-1;
+    let d=0;for(const [a,b,r] of lobes)d=Math.max(d,Math.exp(-((x-a)**2+(y-b)**2)/((r*1.12)**2)));
+    const n=noise(u*12,v*13)*.60+noise(u*29,v*33)*.40;
+    const edge=1-smooth(.77,.98,Math.max(Math.abs(x),Math.abs(y)));
+    const alpha=smooth(.06,.41,d+(n-.5)*.29)*edge;
+    const shade=clamp(.65+.21*n+.11*y-.12*d);
+    return [shade,shade*.99,shade*.98,alpha];
   });
   const flash=rgbaTexture(128,64,'V43 directional muzzle core',(u,v)=>{
     const y=Math.abs(v-.5)*2;
@@ -58,33 +71,38 @@ export function makeBattleEffectTextures(seed=2026){
     const a=smooth(.01,.27,d),hot=smooth(.2,.8,d);
     return [1,mix(.39,1,hot),mix(.035,.87,hot),a];
   });
-  return {smoke,flame,flash};
+  return {smoke,flame,flash,burst,soot};
 }
 
-export function makeRuinFire(scene,tex,profile,origin,seed=2026){
+export function makeRuinFire(scene,tex,profile,origin,seed=2026,anchors=null){
   const rng=makeRandom(seed+431),n=profile==='mobile'?6:profile==='balanced'?9:12, f=profile==='mobile'?2:3;
-  const base=origin.clone(),smoke=[],flames=[];
+  const base=origin.clone(),vent=anchors?.vent?.clone()??base.clone().add(new THREE.Vector3(0,4.7,0));
+  const pockets=anchors?.pockets??[base.clone(),base.clone().add(new THREE.Vector3(.5,0,0))];
+  const smoke=[],flames=[];
   for(let i=0;i<n;i++){
-    const mat=new THREE.SpriteMaterial({map:tex.smoke,color:[0x45433e,0x57534c,0x393b3b][i%3],transparent:true,opacity:.45,depthWrite:false,fog:true});
-    const sprite=new THREE.Sprite(mat);sprite.name='V43 ruin smoke';scene.add(sprite);
+    const mat=new THREE.SpriteMaterial({map:tex.soot??tex.smoke,color:[0x292c2e,0x343737,0x484947][i%3],transparent:true,opacity:.65,depthWrite:false,depthTest:true,fog:true});
+    const sprite=new THREE.Sprite(mat);sprite.name='V43 ruin smoke';sprite.userData.effect='ruin-smoke';scene.add(sprite);
     smoke.push({sprite,phase:(i+.45)/n,drift:(rng()-.5)*1.1,spin:(rng()-.5)*.6});
   }
   for(let i=0;i<f;i++){
-    const mat=new THREE.SpriteMaterial({map:tex.flame,color:0xffffff,transparent:true,opacity:.92,depthWrite:false,blending:THREE.NormalBlending});
-    const sprite=new THREE.Sprite(mat);sprite.name='V43 ruin flame';scene.add(sprite);
-    flames.push({sprite,phase:rng()*6,x:(i-(f-1)/2)*.49,z:(rng()-.5)*.5});
+    const mat=new THREE.SpriteMaterial({map:tex.flame,color:i===1?0xb96b38:0xc78750,transparent:true,opacity:.45,depthWrite:false,depthTest:true,blending:THREE.NormalBlending});
+    const sprite=new THREE.Sprite(mat);sprite.name='V43 ruin flame';sprite.userData.effect='recessed-ember';scene.add(sprite);
+    flames.push({sprite,phase:rng()*6,pocket:pockets[i%pockets.length].clone(),dx:(rng()-.5)*.12,dz:(rng()-.5)*.12});
   }
   function update(seconds){
     for(const p of smoke){
-      const t=(p.phase+seconds*.12)%1,s=.95+4.0*t;
-      p.sprite.position.set(base.x+2.7*t*t+p.drift*t,base.y+1.25+12.6*t,base.z-1.6*t+p.drift*.3);
-      p.sprite.scale.set(s,s*1.12,1);p.sprite.material.rotation=p.spin+t*.25;
-      p.sprite.material.opacity=smooth(0,.09,t)*(1-smooth(.70,1,t))*(.60-.19*t);
+      const t=(p.phase+seconds*.088)%1;
+      // The broken roof is an exhaust opening; wind carries a coherent dark
+      // plume west and away from the close-up cameras, into the road gap.
+      const rise=t*10.4,s=1.65+3.8*t;
+      p.sprite.position.set(vent.x-8.5*t*t+p.drift*t,vent.y+rise,vent.z-12*t*t+p.drift*.4);
+      p.sprite.scale.set(s,s*1.18,1);p.sprite.material.rotation=p.spin+t*.22;
+      p.sprite.material.opacity=smooth(0,.095,t)*(1-smooth(.76,1,t))*(.82-.24*t);
     }
     for(const p of flames){
-      const h=1.12+.32*Math.sin(seconds*11+p.phase)+.18*Math.cos(seconds*21+p.phase);
-      p.sprite.position.set(base.x+p.x+.05*Math.sin(seconds*8+p.phase),base.y+.24+h/2,base.z+p.z);
-      p.sprite.scale.set(h*.67,h,1);p.sprite.material.opacity=.86+.12*Math.sin(seconds*13+p.phase);
+      const h=.49+.09*Math.sin(seconds*8+p.phase)+.055*Math.cos(seconds*13+p.phase);
+      p.sprite.position.copy(p.pocket).add(new THREE.Vector3(p.dx+.025*Math.sin(seconds*5+p.phase),h*.32,p.dz));
+      p.sprite.scale.set(h*.86,h,1);p.sprite.material.opacity=.39+.09*Math.sin(seconds*9+p.phase);
     }
   }
   update(0);return {smokeCount:n,flameCount:f,update};
