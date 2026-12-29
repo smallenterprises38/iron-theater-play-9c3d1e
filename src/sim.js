@@ -2,6 +2,7 @@ import { FIXED_STEP_SECONDS, delayTicks } from './simulation/clock.js';
 import { DEFAULT_SEED, SeededRandom } from './simulation/random.js';
 import { TickEventQueue } from './simulation/events.js';
 import { SpatialGrid } from './simulation/spatial-grid.js';
+import { UNIT_STATS, COMBAT, FIRE_MISSION, damageMultiplier } from './simulation/gameplay-config.js';
 import { getHeight, getGroundHeight, getRiverX, getRiverHalfWidth, BRIDGES, HALF_WORLD, WATER_LEVEL, isInWater, isOnBridge } from './simulation/terrain-math.js';
 
 export const SECTORS = [
@@ -12,14 +13,8 @@ export const SECTORS = [
   { id: 'ridge',   name: 'East Ridge',      x:  58, z: -48, owner: 'enemy', capture: -100 },
 ];
 
-const UNIT_STATS = {
-  infantry: { name: 'Rifleman',       hp: 85,  speed: 5.4, range: 34, fireRate: 1.05, dmg: 12, splash: 0,   heavy: false, radius: 0.7 },
-  recon:    { name: 'Cougar MRAP',    hp: 210, speed: 9.2, range: 44, fireRate: 0.65, dmg: 18, splash: 0,   heavy: false, radius: 2.5 },
-  ifv:      { name: 'Bradley IFV',    hp: 340, speed: 7.4, range: 52, fireRate: 0.55, dmg: 26, splash: 2.2, heavy: false, radius: 2.8 },
-  mbt:      { name: 'Main Battle Tank', hp: 560, speed: 6.2, range: 64, fireRate: 2.8,  dmg: 95, splash: 4.2, heavy: true,  radius: 3.3 },
-  spg:      { name: '155mm Howitzer', hp: 280, speed: 5.0, range: 98, fireRate: 5.2,  dmg: 130, splash: 8.5, heavy: true, radius: 3.3 },
-};
-
+// Unit stats, armour table and fire-mission values live in simulation/gameplay-config.js.
+export { UNIT_STATS };
 function clamp(x, min, max) { return Math.min(max, Math.max(min, x)); }
 
 function angleLerp(cur, target, t) {
@@ -78,6 +73,10 @@ export class BattlefieldSim {
       fireRate: st.fireRate,
       dmg: st.dmg,
       splash: st.splash,
+      minRange: st.minRange || 0,
+      magazine: st.magazine || 0,
+      magLeft: st.magazine || 0,
+      reloadTime: st.reloadTime || 0,
       heavy: st.heavy,
       radius: st.radius,
       cooldown: this.rng.next() * st.fireRate,
@@ -141,9 +140,9 @@ export class BattlefieldSim {
     else if (type === 'doctrine') this._doctrine = payload.value;
     else if (type === 'impact') {
       this.detonateShell(
-        payload.wx + (this.rng.next() - 0.5) * 14,
-        payload.wz + (this.rng.next() - 0.5) * 14,
-        115, 9.0, 1.55
+        payload.wx + (this.rng.next() - 0.5) * FIRE_MISSION.scatter * 2,
+        payload.wz + (this.rng.next() - 0.5) * FIRE_MISSION.scatter * 2,
+        FIRE_MISSION.dmg, FIRE_MISSION.splash, FIRE_MISSION.vfxScale, FIRE_MISSION.source
       );
     } else throw new Error('Unknown simulation event: ' + type);
   }
@@ -173,11 +172,11 @@ export class BattlefieldSim {
         this._feed('Artillery battery reloading...', 'ally');
         return;
       }
-      this.artyCooldown = 14;
+      this.artyCooldown = FIRE_MISSION.cooldown;
       this._feed('155mm Fire Mission inbound!', 'ally');
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < FIRE_MISSION.shells; i++) {
         this.events.scheduleAt(
-          this.tick + delayTicks((450 + i * 380) / 1000), 'impact', { wx, wz }
+          this.tick + delayTicks((FIRE_MISSION.firstDelayMs + i * FIRE_MISSION.intervalMs) / 1000), 'impact', { wx, wz }
         );
       }
       return;
@@ -223,7 +222,7 @@ export class BattlefieldSim {
     this._feed((labels[order] || order) + ' order issued to ' + count + ' units.', 'ally');
   }
 
-  detonateShell(x, z, dmg, splash, vfxScale = 1.1) {
+  detonateShell(x, z, dmg, splash, vfxScale = 1.1, sourceKind = null) {
     const y = getHeight(x, z);
     this._emit('explosion', { x, y: y + 0.3, z, scale: vfxScale, crater: true, sound: vfxScale });
     for (const u of this.units) {
@@ -231,7 +230,7 @@ export class BattlefieldSim {
       const d = Math.hypot(u.x - x, u.z - z);
       if (d < splash) {
         const falloff = 1 - (d / splash) * 0.7;
-        this._damageUnit(u, dmg * falloff);
+        this._damageUnit(u, dmg * falloff * (sourceKind ? damageMultiplier(sourceKind, u.kind) : 1));
       }
     }
     for (const b of this.buildings) {
@@ -422,12 +421,18 @@ export class BattlefieldSim {
 
       // 1. Target acquisition
       let nearest = null;
-      let nearestD = u.range * 1.15;
+      let nearestD = u.range * COMBAT.acquisitionFactor;
+      let nearestUseful = null;
+      let nearestUsefulD = nearestD;
       for (const other of this.spatial.queryRadius(u.x, u.z, nearestD)) {
         if (other.dead || other.faction === u.faction) continue;
         const d = Math.hypot(other.x - u.x, other.z - u.z);
+        if (d < u.minRange) continue; // inside the weapon's minimum range (indirect fire)
         if (d < nearestD) { nearestD = d; nearest = other; }
+        // Prefer the nearest enemy this weapon can actually damage (riflemen do not waste fire on tanks).
+        if (d < nearestUsefulD && damageMultiplier(u.kind, other.kind) > 0) { nearestUsefulD = d; nearestUseful = other; }
       }
+      if (nearestUseful) { nearest = nearestUseful; nearestD = nearestUsefulD; }
       u.targetUnit = nearest;
       u.inCombat = Boolean(nearest && nearestD <= u.range);
 
@@ -508,8 +513,20 @@ export class BattlefieldSim {
         }
         u.turretYaw = angleLerp(u.turretYaw, aimYaw, dt * (u.kind === 'mbt' || u.kind === 'spg' ? 2.6 : 5.0));
 
-        if (nearestD <= u.range && u.cooldown <= 0) {
-          u.cooldown = u.fireRate * (0.85 + this.rng.next() * 0.3);
+        const moving = Math.hypot(u.vx, u.vz) > COMBAT.movingSpeedThreshold;
+        const st = UNIT_STATS[u.kind];
+        const mayFire = nearestD <= u.range && nearestD >= u.minRange && u.cooldown <= 0
+          && !(moving && !st.canFireMoving);
+        if (mayFire) {
+          const [jLo, jHi] = COMBAT.directFireJitter;
+          u.cooldown = u.fireRate * (jLo + this.rng.next() * (jHi - jLo));
+          if (u.magazine > 0) {
+            u.magLeft--;
+            if (u.magLeft <= 0) {
+              u.magLeft = u.magazine;
+              u.cooldown = Math.max(u.cooldown, u.reloadTime);
+            }
+          }
           const tY = getHeight(nearest.x, nearest.z) + (nearest.kind === 'infantry' ? 1.1 : 1.4);
           const dirX = Math.sin(u.turretYaw), dirZ = Math.cos(u.turretYaw);
 
@@ -522,13 +539,21 @@ export class BattlefieldSim {
             dirX, dirZ, scale: fScale, ally: u.faction === 'ally', heavy: u.heavy,
           });
 
+          // Hit chance: stationary vs moving shooter, falling off toward maximum range.
+          const baseAcc = moving ? st.accuracy.moving : st.accuracy.stationary;
+          const rangeFrac = Math.min(1, nearestD / u.range);
+          const hitChance = baseAcc * (1 - COMBAT.rangeAccuracyFalloff * rangeFrac);
+
           if (u.splash > 0) {
-            this.detonateShell(nearest.x + (this.rng.next() - 0.5) * 2.5, nearest.z + (this.rng.next() - 0.5) * 2.5, u.dmg, u.splash, u.heavy ? 1.15 : 0.72);
-          } else {
-            // Existing abstract game hit chance; cover and range modifiers are not implemented.
-            if (this.rng.next() < 0.78) {
-              this._damageUnit(nearest, u.dmg);
-            }
+            const hit = this.rng.next() < hitChance;
+            const scatter = hit ? COMBAT.splashHitScatter * 2 : COMBAT.splashMissScatter * 2;
+            this.detonateShell(
+              nearest.x + (this.rng.next() - 0.5) * scatter,
+              nearest.z + (this.rng.next() - 0.5) * scatter,
+              u.dmg, u.splash, u.heavy ? 1.15 : 0.72, u.kind
+            );
+          } else if (this.rng.next() < hitChance) {
+            this._damageUnit(nearest, u.dmg * damageMultiplier(u.kind, nearest.kind));
           }
         }
       } else {

@@ -1,0 +1,159 @@
+{
+  "pages": {
+    "desktop": {
+      "start": {
+        "tick": 5,
+        "time": 0.25,
+        "units": 32,
+        "alive": 32,
+        "byKind": {
+          "mbt": 2,
+          "ifv": 2,
+          "recon": 2,
+          "spg": 2,
+          "infantry": 24
+        },
+        "damaged": 2,
+        "ranges": {
+          "mbt": 64,
+          "ifv": 64,
+          "recon": 49.6,
+          "spg": 169.3,
+          "infantry": 26.1
+        }
+      },
+      "afterLive": {
+        "tick": 59,
+        "time": 2.95,
+        "units": 32,
+        "alive": 32,
+        "byKind": {
+          "mbt": 2,
+          "ifv": 2,
+          "recon": 2,
+          "spg": 2,
+          "infantry": 24
+        },
+        "damaged": 7,
+        "ranges": {
+          "mbt": 64,
+          "ifv": 64,
+          "recon": 49.6,
+          "spg": 169.3,
+          "infantry": 26.1
+        }
+      },
+      "afterStep": {
+        "tick": 1279,
+        "time": 63.95,
+        "units": 38,
+        "alive": 29,
+        "byKind": {
+          "ifv": 2,
+          "recon": 3,
+          "spg": 2,
+          "mbt": 1,
+          "infantry": 21
+        },
+        "damaged": 14,
+        "ranges": {
+          "ifv": 64,
+          "recon": 49.6,
+          "spg": 169.3,
+          "mbt": 64,
+          "infantry": 26.1
+        }
+      },
+      "late": {
+        "tick": 2539,
+        "time": 126.95,
+        "units": 38,
+        "alive": 28,
+        "byKind": {
+          "spg": 2,
+          "infantry": 21,
+          "recon": 1,
+          "mbt": 2,
+          "ifv": 2
+        },
+        "damaged": 16,
+        "ranges": {
+          "spg": 169.3,
+          "infantry": 26.1,
+          "recon": 49.6,
+          "mbt": 64,
+          "ifv": 64
+        }
+      },
+      "errors": []
+    },
+    "mobile": {
+      "start": {
+        "tick": 5,
+        "time": 0.25,
+        "units": 32,
+        "alive": 32,
+        "byKind": {
+          "mbt": 2,
+          "ifv": 2,
+          "recon": 2,
+          "spg": 2,
+          "infantry": 24
+        },
+        "damaged": 2,
+        "ranges": {
+          "mbt": 64,
+          "ifv": 64,
+          "recon": 49.6,
+          "spg": 169.3,
+          "infantry": 26.1
+        }
+      },
+      "afterLive": {
+        "tick": 70,
+        "time": 3.5,
+        "units": 32,
+        "alive": 31,
+        "byKind": {
+          "mbt": 2,
+          "ifv": 2,
+          "recon": 2,
+          "spg": 2,
+          "infantry": 23
+        },
+        "damaged": 9,
+        "ranges": {
+          "mbt": 64,
+          "ifv": 64,
+          "recon": 49.6,
+          "spg": 169.3,
+          "infantry": 26.1
+        }
+      },
+      "afterStep": {
+        "tick": 1290,
+        "time": 64.5,
+        "units": 35,
+        "alive": 29,
+        "byKind": {
+          "ifv": 2,
+          "recon": 3,
+          "spg": 2,
+          "mbt": 1,
+          "infantry": 21
+        },
+        "damaged": 11,
+        "ranges": {
+          "ifv": 64,
+          "recon": 49.6,
+          "spg": 169.3,
+          "mbt": 64,
+          "infantry": 26.1
+        }
+      },
+      "late": null,
+      "errors": []
+    }
+  },
+  "totalErrors": 0
+}

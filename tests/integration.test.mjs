@@ -51,7 +51,7 @@ test('actual sim: initial state, queued inputs, tick and snapshots', () => {
   assert.equal(sim.tick, 1);
   assert.equal(sim.time, FIXED_STEP_SECONDS);
   assert.equal(sim.doctrine, 'defensive');
-  assert.equal(sim.artyCooldown, 14);
+  assert.equal(sim.artyCooldown, 45); // gameplay-realism-v1: fire mission cooldown raised from 14 s to 45 s
   assert.equal(sim.reservesCooldown, 18);
   assert.ok(sim.units.length >= 37);
   assert.ok(feed.some(([message]) => message.includes('reserves entering')));
@@ -146,13 +146,14 @@ test('actual sim: continuous run maintains finite state, sector bounds, cleanup 
 });
 
 test('actual sim: gameplay snapshots match V2 baseline at ticks 1, 120, 400, 1400', () => {
-  // Captured from the verified V2 source, Node v24.24.0, using this same
-  // seeded scenario, commands and fixture dimensions before the refactor.
+  // Re-captured on gameplay-realism-v1 (Node v24.24.0) after the intentional
+  // gameplay realism tuning. Originally captured from the verified V2 source
+  // before the refactor. Still guards determinism of the seeded scenario.
   const expected = new Map([
-    [1, '6cc3a151e66b0d83c1d4b01b6c6ce86e116255d4c179f391e312271330745516'],
-    [120, '5e78010fbc786893cf017ffa83bd6dac7cefe96c0938ced08eaf1168c1bf2df2'],
-    [400, 'bf679eb648323e8088952f66bc3a2552b46f34be1b6e2167556a3cbb1ee8306b'],
-    [1400, '2a3ded69335141f556b7643896e20cfb874202400cef0cb7a97ae1eaedc47fe1'],
+    [1, 'adb234628508148e4a7b2de844c07b79fdbd9bc55d3234f5d92a429ce9dbcc1b'],
+    [120, '77c90857b3431e7e0ba8a822c87132b019be12d598ff8a5cbc950c731edcf73d'],
+    [400, '2f363671eb6a09bc1d7fd0fa4e48b6a1b5462696f6fc62b720d3564c25070c7b'],
+    [1400, '5ed4a08c50d99ee1b5b256fac6811a6d72120131ff3c820426d190f5d5954df0'],
   ]);
   const sim = createSim(37).sim;
   commands(sim);
