@@ -1,3 +1,4 @@
+import { puddleDepression } from './ground-detail.js';
 // Original Iron Theater village plan. Coordinates in scene metres; Y up.
 // Keep the layout separate so placement, terrain and tests agree.
 export const SLICE = Object.freeze({ half:75, visualHalf:145, roadHalf:3.25, villageRadius:26 });
@@ -43,17 +44,17 @@ export function parcelSample(x,z){
   const road=roadDist(x,z);
   if(road<5.0)return {weight,kind,row,parcel};
   for(const p of PARCELS){
-    const margin=p.kind==='crop'?2.2:3.4;
+    const margin=p.kind==='crop'?2.7:4.2;
     if(Math.abs(x-p.x)>p.hx+p.hz*.24+margin||Math.abs(z-p.z)>p.hz+p.hx*.24+margin)continue;
     if(inBuilding(x,z,.65))continue;
     const c=Math.cos(p.yaw),s=Math.sin(p.yaw),dx=x-p.x,dz=z-p.z;
     const u=dx*c-dz*s,v=dx*s+dz*c;
     const crop=p.kind==='crop';
-    const jitter=(noise(x*.36,z*.36)-.5)*(crop?2.0:2.7)+(noise(x*.12+19,z*.12-8)-.5)*(crop?.8:1.8);
+    const jitter=(noise(x*.36,z*.36)-.5)*(crop?2.1:3.3)+(noise(x*.12+19,z*.12-8)-.5)*(crop?1.1:2.2)+(noise(x*1.15,z*1.15)-.5)*.48;
     // Harvest/plow headlands taper at rounded corners, unlike cropped garden beds.
     const edge=crop?Math.min(p.hx-Math.abs(u),p.hz-Math.abs(v))+jitter:
       Math.min(p.hx,p.hz)*(1-Math.pow(Math.pow(Math.abs(u)/p.hx,5)+Math.pow(Math.abs(v)/p.hz,5),.2))+jitter;
-    const w=smooth(crop?-.85:-1.45,crop?1.5:2.65,edge)*smooth(5.0,6.1,road);
+    const w=smooth(crop?-1.05:-1.85,crop?1.65:2.95,edge)*smooth(5.0,6.1,road);
     if(w>weight){weight=w;kind=p.kind;row=u;parcel=p.id;}
   }
   return {weight,kind,row,parcel};
@@ -89,10 +90,11 @@ export function groundContact(x,z){
   return Math.min(.60,building+curb);
 }
 export function terrainHeight(x,z){
-  const r=roadDist(x,z), village=smooth(22,44,Math.hypot(x,z)), off=smooth(3.2,8.5,r);
+  const ew=z-roadEW(x),ns=x-roadNS(z),r=Math.min(Math.abs(ew),Math.abs(ns)), village=smooth(22,44,Math.hypot(x,z)), off=smooth(3.2,8.5,r);
   const macro=(fbm(x*.022+1,z*.023-2)-.43)*8.8 + Math.sin(x*.039-z*.024)*.85;
   const micro=(fbm(x*.23,z*.23)-.5)*.24;
   let y=(macro*village+micro)*off+.055*Math.exp(-Math.pow(r/2.5,2));
+  y-=puddleDepression(x,z,ew,ns);
   // Drained countryside shoulders; no repeated deep ridges on tarmac.
   y-=Math.exp(-Math.pow((r-5.0)/.85,2))*.24*smooth(22,34,Math.hypot(x,z));
   for(const [cx,cz,rad,depth] of CRATERS){const d=Math.hypot(x-cx,z-cz)/rad;y-=Math.exp(-d*d*3)*depth;y+=Math.exp(-Math.pow((d-1)/.32,2))*depth*.32;}

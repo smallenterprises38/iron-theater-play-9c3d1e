@@ -21,6 +21,38 @@ export function makeBattleSky(profile='desktop',seed=2026){
     return a+(b-a)*k;
   }
   const clamp=x=>Math.max(0,Math.min(1,x)),sm=(a,b,x)=>{const t=clamp((x-a)/(b-a));return t*t*(3-2*t);};
+  // Large coherent cumulus silhouettes, with a mostly shared condensation
+  // level and overlapping rising lobes. They sit in panorama directions,
+  // independent of the four cameras. Fine density noise erodes their edges.
+  const cloudRng=makeRandom(seed+420),sectorCount=13,sectorWidth=2*Math.PI/sectorCount;
+  const cloudGroups=Array.from({length:sectorCount},(_,i)=>{
+    const base=.020+cloudRng()*.061, scale=.65+cloudRng()*.84;
+    const center=-Math.PI+(i+.5)*sectorWidth+(cloudRng()-.5)*.22;
+    const count=3+Math.floor(cloudRng()*4),middle=(count-1)/2;
+    const lobes=Array.from({length:count},(_,k)=>{
+      const x=(k-middle)*.071*scale+(cloudRng()-.5)*.040;
+      const h=(.071+.063*cloudRng()+.065*(1-Math.abs(k-middle)/middle))*scale;
+      return {x,y:base+h*.72,w:(.075+.044*cloudRng())*scale,h};
+    });
+    return {base,center,lobes,enabled:cloudRng()>.19};
+  });
+  const cumulus=(lon,sy,n2,n3)=>{
+    if(sy<-.01||sy>.56)return [0,0];
+    const sector=Math.floor((lon+Math.PI)/sectorWidth),edgeNoise=(n2-.5)*.25+(n3-.5)*.11;
+    let coverage=0,light=0;
+    for(let n=-1;n<=1;n++){
+      const group=cloudGroups[(sector+n+sectorCount)%sectorCount];if(!group.enabled)continue;
+      let dx=lon-group.center;dx-=Math.round(dx/(2*Math.PI))*2*Math.PI;
+      let density=-8;
+      for(const lobe of group.lobes){
+        const x=(dx-lobe.x)/lobe.w,y=(sy-lobe.y)/lobe.h;
+        density=Math.max(density,1-x*x-y*y);
+      }
+      const c=sm(-.04,.135,density+edgeNoise)*sm(group.base-.022,group.base+.008,sy);
+      if(c>coverage){coverage=c;light=sm(group.base+.005,group.base+.22,sy);}
+    }
+    return [coverage,light];
+  };
   const data=new Uint8Array(width*height*4);
   for(let y=0;y<height;y++){
     const lat=(y+.5)/height*Math.PI-Math.PI/2,sy=Math.sin(lat),r=Math.cos(lat);
@@ -40,20 +72,30 @@ export function makeBattleSky(profile='desktop',seed=2026){
       const n1=volume(px*14+17,sy*17+22,pz*14+42);
       const n2=volume(px*31+28,sy*35+39,pz*31+51);
       const n3=volume(px*71+9,sy*76+18,pz*71+35);
-      const deck=.53*n0+.27*n1+.13*n2+.07*n3;
-      const cloudBase=.045+.055*volume(dx*6+5,0,dz*6+49);
+      const n4=volume(px*113+27,sy*119+41,pz*113+91);
+      const deck=.44*n0+.27*n1+.17*n2+.085*n3+.035*n4;
+      const cloudBase=.025+.046*volume(dx*6+5,0,dz*6+49);
       const lowBank=sm(cloudBase-.06,cloudBase+.005,sy);
-      const cloud=Math.max(sm(.49,.545,deck)*low,sm(.50,.555,deck+.035)*band*lowBank);
+      const billow=sm(.475,.545,deck);
+      const bank=sm(.50,.555,deck+.018)*band*lowBank;
+      const wisps=Math.max(billow*low,bank);
+      const [cumulusAlpha,cumulusHeight]=cumulus(lon,sy,n2,n3);
+      const cloud=Math.max(wisps*(.66+.34*sm(.18,.36,sy)),cumulusAlpha);
+      // Directional depth: shadow from a larger cloud mass as well as local
+      // scallops, with a warmer rim on the sun-facing side.
+      const largeSun=volume((px-.076)*6+21,(sy+.068)*9+13,(pz+.076)*6+54);
       const towardSun=volume((px-.035)*14+17,(sy+.036)*17+22,(pz+.035)*14+42);
-      const relief=clamp(.50+(n1-towardSun)*1.25+(n2-.5)*.42);
+      const relief=clamp(.45+(n0-largeSun)*1.15+(n1-towardSun)*.95+(n2-.5)*.50+(n3-.5)*.14);
       const heightLight=sm(cloudBase-.035,cloudBase+.19,sy);
-      const shade=clamp(.13+.43*heightLight+.38*relief+.18*sm(.54,.75,deck));
+      const wShade=clamp(.08+.27*heightLight+.59*relief+.15*sm(.54,.75,deck));
+      const cShade=clamp(.12+.46*cumulusHeight+.39*relief+.12*sm(.45,.72,n2));
+      const shade=wShade+(cShade-wShade)*cumulusAlpha;
       const rim=sm(.50,.57,deck)*(1-sm(.57,.67,deck))*.12*heightLight;
       const i=(y*width+x)*4;
       for(let c=0;c<3;c++){
-        const sky=[113,142,159][c]*(1-t)+[76,116,146][c]*t;
-        const cloudCol=[91,102,115][c]*(1-shade)+[235,234,222][c]*shade;
-        data[i+c]=Math.max(0,Math.min(255,Math.round(sky*(1-cloud)+cloudCol*cloud+rim*70)));
+        const sky=[126,149,162][c]*(1-t)+[77,112,137][c]*t;
+        const cloudCol=[86,99,112][c]*(1-shade)+[239,237,229][c]*shade;
+        data[i+c]=Math.max(0,Math.min(255,Math.round(sky*(1-cloud)+cloudCol*cloud+rim*48)));
       }
       data[i+3]=255;
     }

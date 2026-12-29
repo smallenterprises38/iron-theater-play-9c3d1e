@@ -75,13 +75,64 @@ export function addInfantryGear(unit){
 // Presentation-only choreography. Bone aliases support standard Mixamo
 // naming and the current model without renaming or altering its GLB.
 export const MIXAMO_BONES=Object.freeze(['Hips','Spine','Spine1','Spine2','Neck','Head','LeftShoulder','LeftArm','LeftForeArm','LeftHand','RightShoulder','RightArm','RightForeArm','RightHand','LeftUpLeg','LeftLeg','LeftFoot','LeftToeBase','RightUpLeg','RightLeg','RightFoot','RightToeBase']);
+export function canonicalInfantryBoneName(name){
+  const leaf=name.split(/[|/]/).pop().replace(/^.*:/,'');
+  const k=leaf.toLowerCase().replace(/^mixamorig\d*[:_]?/,'').replace(/[^a-z0-9]/g,'').replace(/^spine0([12])$/,'spine$1');
+  return MIXAMO_BONES.find(n=>n.toLowerCase()===k);
+}
 export function resolveInfantryBones(model){
   const found={};model.traverse(o=>{
     if(!o.isBone)return;
-    const k=o.name.toLowerCase().replace(/^mixamorig[:_]?/,'').replace(/[^a-z0-9]/g,'').replace(/^spine0([12])$/,'spine$1');
-    const key=MIXAMO_BONES.find(n=>n.toLowerCase()===k);
-    if(key)found[key]=o;else found[o.name]=o;
+    const key=canonicalInfantryBoneName(o.name)??o.name;
+    if(found[key]&&found[key]!==o)throw Error('Ambiguous infantry bone: '+key);
+    found[key]=o;
   });return found;
+}
+export function validateInfantryBones(bones){
+  const required=MIXAMO_BONES.filter(n=>!n.endsWith('ToeBase')&&!n.endsWith('Shoulder'));
+  const missing=required.filter(n=>!bones[n]);
+  if(missing.length)throw Error('Infantry replacement lacks bones: '+missing.join(', '));
+  return required.length;
+}
+// External Mixamo rotations are mapped by canonical bone role rather than
+// by exporter namespace. Bind by UUID so duplicate node names cannot route
+// tracks to the wrong soldier. Translation/scale stay with procedural motion.
+// Requires a compatible humanoid rest pose/local joint axes; validate new asset.
+export function remapInfantryClip(clip,targetBones,sourceBones=null){
+  const tracks=[];
+  for(const track of clip.tracks){
+    const m=/^(.*)\.quaternion$/.exec(track.name);
+    if(!m)continue;
+    const role=canonicalInfantryBoneName(m[1].replace(/^.*\.bones\[([^\]]+)\]$/,'$1'));
+    const target=targetBones[role];if(!target)continue;
+    const mapped=track.clone();mapped.name=target.uuid+'.quaternion';
+    if(sourceBones?.[role]){
+      const delta=target.quaternion.clone().multiply(sourceBones[role].quaternion.clone().invert());
+      for(let i=0;i<mapped.values.length;i+=4){
+        const q=new THREE.Quaternion().fromArray(mapped.values,i);q.premultiply(delta).normalize().toArray(mapped.values,i);
+      }
+    }
+    tracks.push(mapped);
+  }
+  if(!tracks.length)throw Error('No compatible Mixamo rotation tracks in '+clip.name);
+  return new THREE.AnimationClip(clip.name,clip.duration,tracks);
+}
+export function chooseInfantryAction(clips,name){
+  const matched=clips.filter(c=>c.name.toLowerCase()===name.toLowerCase());
+  if(matched.length!==1)throw Error('Expected one infantry animation named '+name+', found '+matched.length);
+  return matched[0];
+}
+export function nextActionTime(cfg,now,action){
+  // Seek forward through the actual authored performance; do not fake a
+  // state flag. Select strong poses, away from phase boundaries.
+  if(!['aim','fire','reload','walk','rush','cover'].includes(action))throw Error('Unknown action '+action);
+  for(let i=5;i<1500;i++){
+    const t=now+i*.02,p=sampleInfantryPerformance(cfg,t);
+    if(p.action!==action||sampleInfantryPerformance(cfg,t-.075).action!==action||sampleInfantryPerformance(cfg,t+.075).action!==action)continue;
+    if(action==='reload'&&p.reload<.85||action==='cover'&&p.cover<.70||['walk','rush'].includes(action)&&p.speed<.40)continue;
+    return t;
+  }
+  throw Error('Could not seek action '+action);
 }
 const localPaths=[[0,0],[.39,.38],[-.34,.32],[.36,.41]];
 export function sampleInfantryPerformance(cfg,time){

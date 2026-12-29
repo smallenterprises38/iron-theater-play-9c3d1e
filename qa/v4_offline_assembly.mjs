@@ -70,7 +70,7 @@ if(output){
   const {exportScene}=await import('./v4_static_export.mjs');
   await exportScene(data.scene,data.camera,output);
 }
-if(['4.4','4.5','4.6'].includes(stats.artRevision)){
+if(['4.4','4.5','4.6','4.7'].includes(stats.artRevision)){
   const {inspectSmokeSightlines}=await import('./v44_visibility.mjs');
   data.camera.aspect=({desktop:1280/720,balanced:1024/768,mobile:852/393})[quality];data.camera.updateProjectionMatrix();
   for(const name of ['tank','squad']){
@@ -95,7 +95,7 @@ if(stats.artRevision==='4.5'){
   if(!grounded||seen.size!==3||positions.size<10||shots===0||maxRecoil<=0||stats.infantryGearParts<4||Object.values(stats.treeSpecies).some(n=>n<1))throw Error('V45 motion QA failed '+JSON.stringify({seen:[...seen],positions:positions.size,grounded,shots,maxRecoil}));
   console.log('V45 motion QA PASS '+JSON.stringify({states:[...seen],positions:positions.size,grounded,shots,maxRecoil,species:stats.treeSpecies}));
 }
-if(stats.artRevision==='4.6'){
+if(['4.6','4.7'].includes(stats.artRevision)){
   const actions=Array.from({length:4},()=>new Set()), feet=Array.from({length:4},()=>new Set()), shots=[0,0,0,0];
   let maxSize=0,maxLife=0,maxRecoil=0,minFoot=Infinity,maxMovingFoot=-Infinity;
   for(let i=0;i<120;i++){
@@ -116,10 +116,15 @@ if(stats.artRevision==='4.6'){
 }
 const beforeDamage=demo.getStats();
 if(!demo.triggerDestruction()||demo.triggerDestruction()||demo.getStats().ruinedBuildings!==2)throw new Error('V4 structure state swap failed');
+if(stats.artRevision==='4.7'){
+  const actions=['aim','fire','reload','walk','rush','cover'],capture=actions.map(a=>demo.captureSquadActionForTest(a,0));
+  if(capture.some((c,i)=>c.action!==actions[i]||c.time<=c.before||c.pose.some(v=>!Number.isFinite(v))||(i>0&&c.renderSerial<=capture[i-1].renderSerial))||new Set(capture.map(c=>JSON.stringify(c.pose))).size!==actions.length||capture[1].recoil<.4)throw Error('V47 action capture failed '+JSON.stringify(capture));
+  console.log('V47 independent action seek, time, bone transforms PASS '+JSON.stringify(capture.map(({action,time,renderSerial,recoil})=>({action,time,renderSerial,recoil}))));
+}
 demo.triggerSalvo();demo.stepAndRender(.035);
 const after=demo.getStats();
 if(after.debris>after.debrisLimit||after.particles>after.particleLimit||after.buildings!==beforeDamage.buildings)throw new Error('V4 combat effects budget failed');
-if(['4.3','4.4','4.5','4.6'].includes(beforeDamage.artRevision)){
+if(['4.3','4.4','4.5','4.6','4.7'].includes(beforeDamage.artRevision)){
   if(beforeDamage.architectureStyles!==8||beforeDamage.dormers!==3||beforeDamage.porches!==2||beforeDamage.distantSmokeColumns!==3||beforeDamage.ruinSmokePuffs!==({desktop:12,balanced:9,mobile:6}[quality])||after.cannonFlashActive<1)throw new Error('V4.3 presentation stats failed '+JSON.stringify(after));
   demo.stepAndRender(.27);
   if(demo.getStats().cannonFlashActive!==0)throw new Error('V4.3 cannon flash did not expire');

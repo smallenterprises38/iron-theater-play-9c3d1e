@@ -1,4 +1,5 @@
 import { CRATERS } from './slice-layout.js';
+import { PUDDLE_SITES } from './ground-detail.js';
 // Three.js MeshStandardMaterial augmentation; custom sampling is shared by
 // colour, roughness and indirect occlusion. No new external dependencies.
 const COMMON = `
@@ -32,6 +33,10 @@ float itFractures(vec2 p) {
   float gap=smoothstep(.06,.17,fract(shifted))*(1.0-smoothstep(.76,.97,fract(shifted)));
   return line*gap*smoothstep(.37,.69,itHash(id+5.0))*smoothstep(.28,.65,itNoise(p*.26+3.0));
 }
+float itBasin(vec2 p, vec4 basin) {
+  vec2 q=(p-basin.xy)/basin.zw;
+  return 1.0-smoothstep(.22,1.58,dot(q,q));
+}
 float itRuts(float dist, float along) {
   float da=(abs(dist)-1.15)/0.34, db=(abs(dist)-2.35)/0.30;
   float a=exp(-da*da);
@@ -42,6 +47,13 @@ float itRuts(float dist, float along) {
 // Shared coordinates; generate a small unrolled GLSL expression once.
 const craterScorch = CRATERS.map(([x,z,r])=>`exp(-pow(length(itXZ-vec2(${x.toFixed(3)},${z.toFixed(3)}))/${(r*1.48).toFixed(3)},2.0))`).join('+');
 const craterCore = CRATERS.map(([x,z,r])=>`exp(-pow(length(itXZ-vec2(${x.toFixed(3)},${z.toFixed(3)}))/${(r*.72).toFixed(3)},2.0))`).join('+');
+// Quadratic footprint in the curved road coordinate system (or crater-local
+// coordinates). These are small, explicitly spaced hollows, not a noise mask
+// that can turn entire sections of road into giant mirrors.
+const puddleSites = PUDDLE_SITES.map(([axis,a,b,rx,ry]) => {
+  const pos=axis==='EW'?'vec2(itXZ.x,itEW)':axis==='NS'?'vec2(itXZ.y,itNS)':'itXZ';
+  return `itBasin(${pos},vec4(${a.toFixed(3)},${b.toFixed(3)},${rx.toFixed(3)},${ry.toFixed(3)}))`;
+}).reduce((a,b)=>a?`max(${a},${b})`:b,'');
 const MAP = `
 // All layers use the same normalized weights for colour, roughness and AO.
 // Channel mapping: r=asphalt road (uCobble*), g=mud/ruts (uMud*), b=woodland floor (uForest*), a=gravel shoulder (uRock*).
@@ -96,7 +108,11 @@ vec3 itMudCol=texture2D(uMudD,itMudUV).rgb*vec3(.65,.55,.44);
 itGrassCol=mix(itGrassCol,itMudCol*.85,itBare*.65);
 vec3 itGravelCol=texture2D(uRockD,itRockUV).rgb*vec3(.56,.59,.56);
 float itAsphWear=.64+.52*itNoise(itXZ*.31)+.34*itNoise(itXZ*1.2);
-itAsphaltCol*=itAsphWear;
+// Millimetre-scale aggregate and metre-scale repairs, not color-only stripes.
+float itAggregateBreakup=itNoise(itXZ*3.1)*.62+itNoise(itXZ*6.2)*.38;
+itAsphaltCol*=itAsphWear*(.78+.44*itAggregateBreakup);
+float itSealRepair=smoothstep(.55,.72,itNoise(itXZ*.44+vec2(4.,12.))*.65+itNoise(itXZ*1.6)*.35);
+itAsphaltCol*=1.0-itSealRepair*.24;
 // Four worn wheel paths. Patch boundaries and irregular broken seal lines,
 // with tracked dirt most visible near village shoulders and crossings.
 float itWorn=abs(itEW)<abs(itNS)?itRuts(itEW,itXZ.x):itRuts(itNS,itXZ.y);
@@ -106,9 +122,9 @@ float itCrack=max(itFractures(itXZ),itFractures(vec2(itXZ.y*.91,-itXZ.x*.88)+7.1
 float itSpillTongues=smoothstep(.35,.76,itNoise(itXZ*.52+7.)*.73+itNoise(itXZ*2.8)*.27);
 float itEdgeDirt=smoothstep(1.40,3.45,itRoadDist+itShoulderJitter*2.1)*(.18+.82*itSpillTongues);
 float itTracking=(1.0-smoothstep(7.,15.,length(itXZ)))*itNoise(itXZ*.57)*itWorn;
-itAsphaltCol*=1.0-itWorn*.13-itPatch*.42+itPatch2*.16;
+itAsphaltCol*=1.0-itWorn*.22-itPatch*.42+itPatch2*.16;
 itAsphaltCol=mix(itAsphaltCol,vec3(.009,.009,.008),itCrack*.62);
-itAsphaltCol=mix(itAsphaltCol,itMudCol*(.72+.42*itAggregateFine),clamp(itEdgeDirt*.92+itTracking*.60,0.,.93));
+itAsphaltCol=mix(itAsphaltCol,itMudCol*(.72+.42*itAggregateFine),clamp(itEdgeDirt*.95+itTracking*.75,0.,.93));
 
 // Persistent paired vehicle tread marks across the western approach. The
 // curved centreline meets the display tank's position and heading, rather
@@ -140,6 +156,8 @@ itPaintWear*=1.0-max(itTracks*.88,itScorch*.88);
 float itLanePaint=clamp((itDashEW+itDashNS)*0.65+(itEdgeEW+itEdgeNS)*0.22*itCrossClear,0.0,0.70)*itCob*itPaintWear;
 itAsphaltCol=mix(itAsphaltCol,vec3(0.36,0.34,0.29),itLanePaint*0.62);
 
+float itShoulderGrit=smoothstep(.52,.77,itAggregateBreakup)*smoothstep(2.35,3.10,itRoadDist)*(1.0-smoothstep(3.55,4.7,itRoadDist));
+itAsphaltCol=mix(itAsphaltCol,itGravelCol*.85,itShoulderGrit*.42);
 vec3 itColor=(itGrassCol*itGrass+itForestCol*itForest+itMudCol*itMud+itGravelCol*itRock)*itMacro+itAsphaltCol*itCob;
 // Parcel mask and row coordinates are supplied in real metres by layout.
 // Smooth row patterns at distance to avoid moire on mobile.
@@ -152,14 +170,16 @@ float itSoilPatch=itNoise(itXZ*.21)*.58+itNoise(itXZ*1.13)*.29+itNoise(itXZ*4.2)
 float itHeadland=smoothstep(.20,.88,itParcel);
 float itFurrowStrength=itHeadland*mix(.28,.80,smoothstep(.24,.76,itSoilPatch));
 float itFurrow=mix(.5,itRow,itFurrowStrength);
-vec3 itPlowed=(itMudCol*.67+vec3(.015,.008,.004))*(.55+itSoilPatch*.72)*(.81+itFurrow*.34);
-vec3 itStubble=mix(vec3(.045,.029,.015),vec3(.113,.087,.043),itSoilPatch)*(.82+itFurrow*.36)*(.72+itGrassGrain*1.8);
+vec3 itPlowed=(itMudCol*.67+vec3(.015,.008,.004))*(.55+itSoilPatch*.72)*(.64+itFurrow*.66);
+vec3 itStubble=mix(vec3(.045,.029,.015),vec3(.113,.087,.043),itSoilPatch)*(.71+itFurrow*.51)*(.72+itGrassGrain*1.8);
 vec3 itCrop=mix(itPlowed,vec3(.047,.079,.022)*(.68+itGrassGrain*3.2),smoothstep(.31,.77,itRow));
 float itRutPhase=fract((vField.w+itRowWarp)*.125);
 float itWheelRut=max(1.0-smoothstep(.025,.058,abs(itRutPhase-.34)),1.0-smoothstep(.025,.058,abs(itRutPhase-.56)));
 itWheelRut*=itHeadland*(1.0-vField.z)*smoothstep(.26,.66,itNoise(itXZ*.12+vec2(12.,9.)))*(1.0-smoothstep(.05,.13,fwidth(itRutPhase)));
 vec3 itFieldCol=(itPlowed*vField.x+itStubble*vField.y+itCrop*vField.z)/max(.001,vField.x+vField.y+vField.z);
-itFieldCol*=1.0-itWheelRut*.27;
+float itHeadlandScuff=(1.0-itHeadland)*itParcel*itNoise(itXZ*.74+3.1);
+itFieldCol*=1.0-itWheelRut*.40-itHeadlandScuff*.22;
+itFieldCol=mix(itFieldCol,itMudCol*.72,itHeadlandScuff*.42*(1.0-vField.z));
 itColor=mix(itColor,itFieldCol*itMacro,smoothstep(.08,.94,itParcel+(itNoise(itXZ*.82)-.5)*.50*itParcel+(itNoise(itXZ*2.8)-.5)*.22*itParcel)*.96);
 
 // Muddy tank track ruts pressed across verges & tracking dirt onto the asphalt
@@ -175,22 +195,25 @@ itColor=mix(itColor,vec3(.014,.012,.009),itCraterCore*.82);
 // from rough damp soil. Sample the identical world-aligned sky panorama along
 // the reflected camera ray (not a blue painted stain or screen-space decal).
 float itPoolNoise=itNoise(itXZ*1.65+vec2(7.,3.));
-float itPoolSpace=smoothstep(.48,.82,itNoise(itXZ*.39+vec2(14.,-9.)));
-float itPoolSite=max(itCraterCore*.78, itPoolSpace*smoothstep(1.65,2.50,itRoadDist)*(1.0-smoothstep(3.35,4.55,itRoadDist)));
-float itPoolLevel=itPoolSite+(itPoolNoise-.5)*.15;
+float itPoolSite=0.0;
+if(itRoadDist<3.9) itPoolSite=${puddleSites};
+float itPoolLevel=itPoolSite+(itPoolNoise-.5)*.12;
 float itWaterAA=clamp(fwidth(itPoolLevel)*.8,.009,.055);
-float itPuddle=smoothstep(.53-itWaterAA,.53+itWaterAA,itPoolLevel);
-float itWaterline=smoothstep(.47,.52,itPoolLevel)*(1.0-itPuddle);
-float itDamp=smoothstep(.20,.53,itPoolSite);
+float itPuddle=smoothstep(.64-itWaterAA,.64+itWaterAA,itPoolLevel);
+float itWaterline=smoothstep(.55,.63,itPoolLevel)*(1.0-itPuddle);
+float itDamp=smoothstep(.08,.62,itPoolSite);
 vec3 itEye=normalize(cameraPosition-vWorldPos);
 vec3 itRipple=vec3((itNoise(itXZ*9.)-.5)*.016,1.,(itNoise(itXZ*8.+5.)-.5)*.016);
 vec3 itReflected=reflect(-itEye,normalize(itRipple));
 vec2 itReflectionUV=vec2(atan(itReflected.z,itReflected.x)*.15915494+.5,asin(clamp(itReflected.y,-1.,1.))*.31830989+.5);
 vec3 itPuddleReflection=texture2D(uPuddleSky,itReflectionUV).rgb;
 float itFresnel=.15+.85*pow(1.-clamp(itEye.y,0.,1.),5.);
-itColor=mix(itColor,itColor*vec3(.58,.54,.47),itDamp*.62);
-itColor=mix(itColor,vec3(.025,.027,.022),itWaterline*.48);
-itColor=mix(itColor,mix(vec3(.021,.025,.023),itPuddleReflection,.34+.53*itFresnel),itPuddle*.93);
+// Turbid shallow water reflects very little at overhead angles. Desaturate
+// the reflected environment, never paint full-strength sky into the albedo.
+vec3 itMutedSky=mix(vec3(dot(itPuddleReflection,vec3(.2126,.7152,.0722))),itPuddleReflection,.12);
+itColor=mix(itColor,itColor*vec3(.49,.46,.43),itDamp*.70);
+itColor=mix(itColor,vec3(.021,.021,.018),itWaterline*.46);
+itColor=mix(itColor,vec3(.012,.014,.013)+itMutedSky*.012,itPuddle*.87);
 itWet=max(itWet,itDamp*.75);
 // Broad static irradiance variation evokes broken cloud cover without a
 // new shadow-map pass; deliberately not animated or painted into the assets.
@@ -236,7 +259,7 @@ roughnessFactor=clamp(max(roughnessFactor*0.72,0.0)+itRough*0.28,0.62,0.98);
 roughnessFactor=mix(roughnessFactor,0.92,itCob);
 roughnessFactor=mix(roughnessFactor,0.96,itScorch*0.65);
 roughnessFactor=mix(roughnessFactor,.24,itPuddle*.94);
-roughnessFactor=mix(roughnessFactor,.09,itPuddle*.95);
+roughnessFactor=mix(roughnessFactor,.34,itPuddle*.95);
 `;
 const AO = `
 #include <aomap_fragment>
@@ -253,7 +276,7 @@ function replaceOnce(source, needle, replacement, label) {
 
 export function attachTerrainMaterial(material, textures, profile) {
   const useArm = Boolean(profile.arm && textures.grassA && textures.forestA && textures.cobbleA && textures.mudA && textures.rockA);
-  material.customProgramCacheKey = () => `it-terrain-v43-v45-v46-${useArm ? 'arm' : 'lite'}`;
+  material.customProgramCacheKey = () => `it-terrain-v43-v45-v47-${useArm ? 'arm' : 'lite'}`;
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, {
       uGrassD: { value: textures.grassD }, uForestD: { value: textures.forestD },
@@ -276,7 +299,7 @@ export function attachTerrainMaterial(material, textures, profile) {
     shader.fragmentShader = replaceOnce(shader.fragmentShader, '#include <roughnessmap_fragment>', ROUGHNESS, 'roughnessmap_fragment');
     shader.fragmentShader = replaceOnce(shader.fragmentShader, '#include <normal_fragment_maps>', NORMAL, 'normal_fragment_maps');
     shader.fragmentShader = replaceOnce(shader.fragmentShader, '#include <aomap_fragment>', AO, 'aomap_fragment');
-    if(shader.fragmentShader.includes('#include <opaque_fragment>'))shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>','outgoingLight=mix(outgoingLight,itPuddleReflection*.78,itPuddle*(.19+.45*itFresnel));\n#include <opaque_fragment>');
+    if(shader.fragmentShader.includes('#include <opaque_fragment>'))shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>','outgoingLight=mix(outgoingLight,itMutedSky*.20,itPuddle*(.025+.075*itFresnel));\n#include <opaque_fragment>');
   };
   return material;
 }

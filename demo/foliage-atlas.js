@@ -5,7 +5,9 @@ import {makeRandom} from './render-quality.js';
 // leaves/needles with open space, veins and varied pigment, not a painted blob.
 export function makeFoliageAtlas(species,seed=2026){
   const n=256, data=new Uint8Array(n*n*4), rnd=makeRandom(seed+species*137);
-  const palettes=[[93,123,53],[127,155,83],[57,91,72],[104,132,52]];
+  // Pigment values are sRGB, not linear irradiance. Keep the brighter poplar
+  // distinct, but all four atlases within subdued late-summer European greens.
+  const palettes=[[65,80,43],[77,91,53],[47,65,46],[62,76,39]];
   const base=palettes[species];
   for(let i=0;i<data.length;i+=4){data.set([...base,0],i);}
   function leaf(cx,cy,l,w,angle,tone,shape){
@@ -20,7 +22,7 @@ export function makeFoliageAtlas(species,seed=2026){
         const i=(y*n+x)*4;
         const vein=Math.exp(-Math.abs(v)*24)*.16+Math.exp(-Math.abs(Math.sin(u*13+Math.abs(v)*5))*10)*.055;
         const light=tone*(.88+.12*u+.13*v+vein+.055*Math.sin(x*2.7+y*1.9));
-        if(a*255>=data[i+3]){for(let k=0;k<3;k++)data[i+k]=Math.min(255,base[k]*light);data[i+3]=Math.round(a*255);}
+        if(a*255>=data[i+3]){for(let k=0;k<3;k++)data[i+k]=Math.min(255,base[k]*light*(k===0?1+.13*(tone-.95):k===2?1+.08*(tone-.95):1));data[i+3]=Math.round(a*255);}
       }
     }
   }

@@ -13,8 +13,9 @@ import { attachTerrainMaterial } from './terrain-material.js';
 import { SLICE, BUILDINGS, terrainHeight, roadEW, roadNS, roadDist, layerWeights, groundContact, hash, noise, fbm as terrainFbm, inBuilding, fieldChannels } from './slice-layout.js';
 import { buildVillage, weatherArchitecture, damageVillageBuilding, ruinEffectAnchors } from './village-buildings.js';
 import { buildWoodland, buildMeadow } from './village-vegetation.js';
-import { calibrateVehicleMaterials, attachAbramsTurret, weaponMuzzle, captureRestPose, applyCoverPose } from './unit-presentation.js';
-import { SQUAD_LAYOUT, sampleInfantryPerformance, resolveInfantryBones, resetInfantryPose, applyInfantryStance, addInfantryGear } from './infantry-motion.js';
+import { calibrateVehicleMaterials, weaponMuzzle, captureRestPose, applyCoverPose } from './unit-presentation.js';
+import { SQUAD_LAYOUT, sampleInfantryPerformance, resolveInfantryBones, validateInfantryBones, remapInfantryClip, chooseInfantryAction, nextActionTime, resetInfantryPose, applyInfantryStance, addInfantryGear } from './infantry-motion.js';
+import { MODEL_SLOTS, prepareTankRig, tankMuzzle } from './model-slots.js';
 import { makeContactTexture, createContactShadow, projectContactShadow, addVehicleContacts } from './contact-shadow.js';
 
 import { makeBattleSky, makeHorizonSmoke } from './atmosphere.js';
@@ -59,7 +60,7 @@ function setProgress(pct, msg) {
 // ============================================================================
 // 1. RENDERER, SCENE, CAMERA, POST-PROCESSING (GTAO + Subtle Bloom + ACES)
 // ============================================================================
-const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', stencil: false });
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', stencil: false, preserveDrawingBuffer: params.get('qa') === '1' });
 let pixelRatio = renderPixelRatio(window.innerWidth, window.innerHeight, window.devicePixelRatio, quality);
 renderer.setPixelRatio(pixelRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
@@ -121,7 +122,7 @@ if (useAO || useBloom) {
 }
 // Accumulate draw calls across all passes; do not report only the final quad.
 renderer.info.autoReset = false;
-let renderCalls = 0, renderTriangles = 0;
+let renderCalls = 0, renderTriangles = 0, renderSerial = 0;
 function renderFrame() {
   renderer.info.reset();
   if (composer) composer.render();
@@ -132,6 +133,7 @@ function renderFrame() {
     renderer.render(vfxScene, camera);
     renderer.autoClear = true;
   }
+  renderSerial++;
   renderCalls = renderer.info.render.calls;
   renderTriangles = renderer.info.render.triangles;
 }
@@ -681,7 +683,7 @@ let burningLight = null;
 let contactTexture = null;
 let ready = false;
 let villageRoots=[],villageMats=null;
-const visualStats={artRevision:"4.6",detailWidth:SLICE.half*2,landscapeWidth:SLICE.visualHalf*2,buildings:0,ruinedBuildings:0,treeCount:0,treeTriangles:0,grassTufts:0,turretParts:0};
+const visualStats={artRevision:"4.7",detailWidth:SLICE.half*2,landscapeWidth:SLICE.visualHalf*2,buildings:0,ruinedBuildings:0,treeCount:0,treeTriangles:0,grassTufts:0,turretParts:0};
 function refreshArchitectureStats(){
   const metrics=villageRoots.map(r=>r.userData.architecture||{});
   for(const key of ['quoins','lintels','shutters','dormers','porches','doorPanels','openBurntBays','burntInteriorPieces'])visualStats[key]=metrics.reduce((sum,m)=>sum+(m[key]||0),0);
@@ -710,9 +712,9 @@ async function init() {
 
   setProgress(24, 'Loading Abrams M1A2 SEPv3, Cougar MRAP & NATO Infantry...');
   const [abramsGltf, mrapGltf, natoSoldierGltf, m4Gltf, vfxFlash, vfxCrater] = await Promise.all([
-    loadGLB('./demo/assets/abrams_m1a2.glb'),
+    loadGLB(MODEL_SLOTS.tank.url),
     loadGLB('./assets/models/recon_mrap.glb'),
-    loadGLB('./demo/assets/soldier_nato_opt.glb'),
+    loadGLB(MODEL_SLOTS.infantry.url),
     loadGLB('./demo/assets/m4a1_carbine.glb'),
     loadTex('./assets/textures/vfx_flash.png', true),
     loadTex('./assets/textures/vfx_crater.png', true),
@@ -839,12 +841,14 @@ async function init() {
   // C. M1A2 SEPv3 ABRAMS TANK (MATTE WEATHERED CARC MILITARY PAINT)
   // --------------------------------------------------------------------------
   const abramsRoot=abramsGltf.scene;
-  calibrateVehicleMaterials(abramsRoot);
+  if(MODEL_SLOTS.tank.mode==='legacy')calibrateVehicleMaterials(abramsRoot);
+  else abramsRoot.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;}});
   const abramsPivot=new THREE.Group(),tankChassis=new THREE.Group(),abramsModelWrap=new THREE.Group();
   abramsPivot.add(tankChassis);tankChassis.add(abramsModelWrap);abramsModelWrap.add(abramsRoot);
   // Measured supplied GLB spans 12.75 model units; scale down relative to 1.8 m troops.
-  abramsModelWrap.scale.setScalar(.78);
-  const {turret:turretPivot,muzzleLocal,parts}=attachAbramsTurret(abramsRoot);
+  abramsModelWrap.scale.setScalar(MODEL_SLOTS.tank.scale);
+  const loadedTank=prepareTankRig(abramsRoot,MODEL_SLOTS.tank);
+  const {turret:turretPivot,parts}=loadedTank;
   visualStats.turretParts=parts;
   const tankX=-5.0,tankZ=.65;
   abramsPivot.position.set(tankX,getTerrainHeight(tankX,tankZ)+.025,tankZ);
@@ -854,7 +858,7 @@ async function init() {
   if(!contactTexture)contactTexture=makeContactTexture();
   visualStats.vehicleContactShadows=addVehicleContacts(vfxScene,contactTexture,tankX,tankZ,1.30,2.1,3.8,getTerrainHeight,qualityKey).length;
   const turretBase=turretPivot.position.clone();
-  abramsRig={pivot:abramsPivot,chassis:tankChassis,turret:turretPivot,baseYaw:.62,recoil:0,pitchImpulse:0,rollImpulse:0,muzzleLocal,turretBase};
+  abramsRig={...loadedTank,pivot:abramsPivot,chassis:tankChassis,baseYaw:turretPivot.rotation.y+(MODEL_SLOTS.tank.baseYaw??.62),recoil:0,pitchImpulse:0,rollImpulse:0,turretBase,gunBase:loadedTank.gun?.position.clone(),gunAxis:loadedTank.gun?new THREE.Vector3(0,0,1).applyQuaternion(loadedTank.gun.quaternion):null};
   turretPivot.rotation.y=abramsRig.baseYaw;
   // Cougar MRAP Recon Vehicle positioned in support along the southern lane
   const mrap = mrapGltf.scene;
@@ -888,6 +892,9 @@ async function init() {
     }
   });
 
+  const externalClips=Object.fromEntries(await Promise.all(Object.entries(MODEL_SLOTS.infantry.externalClips).map(async ([action,desc])=>{
+    const gltf=await loadGLB(desc.url);return [action,{clip:chooseInfantryAction(gltf.animations,desc.clip),bones:resolveInfantryBones(gltf.scene)}];
+  })));
   const squadConfigs=SQUAD_LAYOUT;
   for (const sc of squadConfigs) {
     const unitRoot = new THREE.Group();
@@ -925,11 +932,17 @@ async function init() {
     scene.add(unitRoot);
 
     const mixer = new THREE.AnimationMixer(model);
-    const actions = Object.fromEntries(natoSoldierGltf.animations.map(clip=>[clip.name.toLowerCase(),mixer.clipAction(clip)]));
+
     // Capture the untouched bind/rest skeleton, not the first frame of a walk.
     unitRoot.updateMatrixWorld(true);
 
     const bones = resolveInfantryBones(model);
+    validateInfantryBones(bones);
+    const actions = Object.fromEntries(natoSoldierGltf.animations.map(clip=>[clip.name.toLowerCase(),mixer.clipAction(clip)]));
+    for(const action of ['walk','run']){
+      const ext=externalClips[action];
+      actions[action]=mixer.clipAction(ext?remapInfantryClip(ext.clip,bones,ext.bones):chooseInfantryAction(natoSoldierGltf.animations,MODEL_SLOTS.infantry.nativeClips[action]));
+    }
     const hand = bones.RightHand || null;
     if (hand) hand.add(m4);
     else unitRoot.add(m4);
@@ -1123,9 +1136,7 @@ function triggerVillageDamage(){
 }
 function fireTankMainGun() {
   if (!abramsRig || !vfx) return;
-  const muzzleWorld = abramsRig.muzzleLocal.clone();
-  abramsRig.turret.localToWorld(muzzleWorld);
-  const dir = new THREE.Vector3(0, 0, 1).applyQuaternion(abramsRig.turret.getWorldQuaternion(new THREE.Quaternion())).normalize();
+  const {origin:muzzleWorld,direction:dir}=tankMuzzle(abramsRig);
   const target = muzzleWorld.clone().addScaledVector(dir, 13.5); target.y = getTerrainHeight(target.x,target.z)+.45;
   vfx.spawnMuzzleBlast(muzzleWorld, dir, true);
   vfx.spawnTracer(muzzleWorld, target, true);
@@ -1136,10 +1147,10 @@ function fireTankMainGun() {
 }
 
 let squadShotIndex=0;
-function fireSquadBurst(force=false) {
+function fireSquadBurst(force=false, qaActor=null) {
   if (!vfx || squadUnits.length === 0) return;
   const available=squadUnits.filter(u=>u.state!=="walk"&&u.state!=="rush"&&(force===true?u.action!=="reload":u.action==="fire"));
-  const u = available[squadShotIndex++%available.length];
+  const u = qaActor??available[squadShotIndex++%available.length];
   if(!u)return;
   u.recoil=1; u.shots=(u.shots??0)+1;
   const {origin,direction}=weaponMuzzle(u.weapon);
@@ -1279,7 +1290,9 @@ function advanceDemo(dt) {
       abramsRig.chassis.rotation.z = abramsRig.rollImpulse + Math.cos(elapsed * 1.7) * 0.002;
       abramsRig.turret.rotation.y = abramsRig.baseYaw + Math.sin(elapsed * 0.42) * 0.08;
       abramsRig.turret.position.copy(abramsRig.turretBase);
-      abramsRig.turret.position.z -= abramsRig.recoil * .18;
+      if(abramsRig.gun){
+        abramsRig.gun.position.copy(abramsRig.gunBase).addScaledVector(abramsRig.gunAxis,-abramsRig.recoil*.18);
+      }else abramsRig.turret.position.z -= abramsRig.recoil * .18;
     }
 
     // Keyed visual performance: no changes to simulation or combat rules.
@@ -1376,7 +1389,22 @@ window.addEventListener('resize', () => {
 // QA Hook for automated Playwright verification
 window.__DEMO__ = {
   get ready() { return ready; },
-  ...(params.get("qa")==="1" ? { getSceneForTest:()=>({scene,vfxScene,camera,qualityKey}) } : {}),
+  ...(params.get("qa")==="1" ? { getSceneForTest:()=>({scene,vfxScene,camera,qualityKey}), captureSquadActionForTest:(action,actor=0)=>{
+    if(!ready||!qaPaused||!squadUnits[actor])throw Error('QA action capture requires ready paused scene and valid actor');
+    setCamera('squad',true);
+    const u=squadUnits[actor],before=elapsed,target=nextActionTime(u.cfg,elapsed,action);
+    const step=(seconds)=>{const n=Math.max(1,Math.ceil(seconds/.04));for(let i=0;i<n;i++)advanceDemo(seconds/n);};
+    step(target-elapsed);
+    if(u.action!==action)throw Error('QA seek reached '+u.action+' instead of '+action);
+    if(action==='fire'){fireSquadBurst(false,u);step(.025);}
+    if(u.action!==action)throw Error('QA action changed before capture');
+    // Actual bone/weapon world transforms, not action strings or time hashes.
+    u.root.updateMatrixWorld(true);
+    const points=[u.root,u.weapon,...['Hips','Head','LeftHand','RightHand','LeftFoot','RightFoot','LeftLeg','RightLeg'].map(n=>u.bones[n])];
+    const pose=points.flatMap(o=>[...o.getWorldPosition(new THREE.Vector3()).toArray(),...o.getWorldQuaternion(new THREE.Quaternion()).toArray()]).map(n=>Math.round(n*10000)/10000);
+    renderer.shadowMap.needsUpdate=true;renderFrame();
+    return {actor,action:u.action,before,time:elapsed,renderSerial,pose,recoil:u.recoil,shots:u.shots??0};
+  } } : {}),
   setCamera: (name) => setCamera(name, true),
   triggerSalvo: () => { fireTankMainGun(); fireSquadBurst(true); },
   triggerDestruction:()=>triggerVillageDamage(),
@@ -1395,7 +1423,7 @@ window.__DEMO__ = {
   },
   getVisualDiagnostics: () => {
     if(!ready)return null;
-    const muzzle=abramsRig.turret.localToWorld(abramsRig.muzzleLocal.clone());
+    const muzzle=tankMuzzle(abramsRig).origin;
     return {muzzle:muzzle.toArray(),turretParts:visualStats.turretParts,lighting:{exposure:renderer.toneMappingExposure,sun:sun.intensity,environment:scene.environmentIntensity,fogDensity:scene.fog.density,aoBlend:gtaoPass?.blendIntensity??0},poses:squadUnits.map(u=>({type:u.cfg.pose||"moving",state:u.state,action:u.action,rigBones:Object.keys(u.bones),position:u.root.position.toArray(),hips:u.bones.Hips?.getWorldPosition(new THREE.Vector3()).toArray(),head:u.bones.Head?.getWorldPosition(new THREE.Vector3()).toArray(),feet:["LeftFoot","RightFoot"].map(n=>u.bones[n]?.getWorldPosition(new THREE.Vector3()).toArray()),knees:["LeftLeg","RightLeg"].map(n=>u.bones[n]?.getWorldPosition(new THREE.Vector3()).toArray()),recoil:u.recoil,shots:u.shots??0}))};
   },
   getStats: () => {
