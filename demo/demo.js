@@ -17,7 +17,7 @@ import { buildVillage, weatherArchitecture, damageVillageBuilding, ruinEffectAnc
 import { buildWoodland, buildMeadow } from './village-vegetation.js';
 import { calibrateVehicleMaterials, weaponMuzzle, captureRestPose, applyCoverPose } from './unit-presentation.js';
 import { SQUAD_LAYOUT, sampleInfantryPerformance, resolveInfantryBones, validateInfantryBones, remapInfantryClip, chooseInfantryAction, nextActionTime, resetInfantryPose, applyInfantryStance, addInfantryGear } from './infantry-motion.js';
-import { MODEL_SLOTS, prepareTankRig, tankMuzzle } from './model-slots.js';
+import { MODEL_SLOTS, resolveModelSlots, prepareTankRig, advanceTankDrive, tankMuzzle } from './model-slots.js';
 import { makeContactTexture, createContactShadow, projectContactShadow, addVehicleContacts } from './contact-shadow.js';
 
 import { makeBattleSky, makeHorizonSmoke } from './atmosphere.js';
@@ -39,6 +39,7 @@ const qualityKey = resolveQuality(requestedQuality, {
 });
 const quality = PROFILES[qualityKey];
 const rawSeed = params.get('seed');
+const activeSlots = resolveModelSlots(params.get('models'));
 const seedNumber = rawSeed === null || rawSeed.trim() === '' ? 2026 : Number(rawSeed);
 const seed = Number.isInteger(seedNumber) && seedNumber >= 0 && seedNumber <= 0xffffffff ? seedNumber : 2026;
 const random = makeRandom(seed);
@@ -702,6 +703,7 @@ function addContact(x, z, yaw, rx, rz, opacity = Math.min(.64,quality.contactOpa
 }
 
 async function init() {
+  const initStartMs = performance.now();
   setProgress(8, 'Loading European HDRI sky & rutted PBR terrain...');
   const pmrem = new THREE.PMREMGenerator(renderer);
   const hdrTex = await new Promise((res, rej) => rgbeLoader.load('./assets/hdri/environment.hdr', res, undefined, rej));
@@ -714,14 +716,20 @@ async function init() {
   const terrainMesh=await buildTerrain();
 
   setProgress(24, 'Loading Abrams M1A2 SEPv3, Cougar MRAP & NATO Infantry...');
-  const [abramsGltf, mrapGltf, natoSoldierGltf, m4Gltf, vfxFlash, vfxCrater] = await Promise.all([
-    loadGLB(MODEL_SLOTS.tank.url),
+  const timedLoadGLB = async (url) => { const t0 = performance.now(); const res = await loadGLB(url); return { gltf: res, ms: Math.round((performance.now() - t0) * 10) / 10 }; };
+  const [abramsLoaded, mrapGltf, soldierLoaded, m4Gltf, vfxFlash, vfxCrater] = await Promise.all([
+    timedLoadGLB(activeSlots.tank.url),
     loadGLB('./assets/models/recon_mrap.glb'),
-    loadGLB(MODEL_SLOTS.infantry.url),
-    loadGLB('./demo/assets/m4a1_carbine.glb'),
+    timedLoadGLB(activeSlots.infantry.url),
+    activeSlots.infantry.embeddedWeapon ? Promise.resolve(null) : loadGLB('./demo/assets/m4a1_carbine.glb'),
     loadTex('./assets/textures/vfx_flash.png', true),
     loadTex('./assets/textures/vfx_crater.png', true),
   ]);
+  const abramsGltf = abramsLoaded.gltf, natoSoldierGltf = soldierLoaded.gltf;
+  visualStats.modelPreset = activeSlots.preset;
+  visualStats.tankModelMode = activeSlots.tank.mode;
+  visualStats.tankLoadMs = abramsLoaded.ms;
+  visualStats.infantryLoadMs = soldierLoaded.ms;
 
   setProgress(52, 'Loading European architecture, sandbags & modern battlefield props...');
   const [
@@ -844,15 +852,27 @@ async function init() {
   // C. M1A2 SEPv3 ABRAMS TANK (MATTE WEATHERED CARC MILITARY PAINT)
   // --------------------------------------------------------------------------
   const abramsRoot=abramsGltf.scene;
-  if(MODEL_SLOTS.tank.mode==='legacy')calibrateVehicleMaterials(abramsRoot);
-  else abramsRoot.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;}});
+  if(activeSlots.tank.mode==='legacy')calibrateVehicleMaterials(abramsRoot);
+  else {
+    const maxAniso = Math.min(quality.anisotropy, renderer.capabilities.getMaxAnisotropy());
+    abramsRoot.traverse(o=>{
+      if(o.isMesh){
+        o.castShadow=true;o.receiveShadow=true;
+        const mats=Array.isArray(o.material)?o.material:[o.material];
+        for(const m of mats){ if(m?.map) m.map.anisotropy = maxAniso; }
+      }
+    });
+  }
   const abramsPivot=new THREE.Group(),tankChassis=new THREE.Group(),abramsModelWrap=new THREE.Group();
   abramsPivot.add(tankChassis);tankChassis.add(abramsModelWrap);abramsModelWrap.add(abramsRoot);
   // Measured supplied GLB spans 12.75 model units; scale down relative to 1.8 m troops.
-  abramsModelWrap.scale.setScalar(MODEL_SLOTS.tank.scale);
-  const loadedTank=prepareTankRig(abramsRoot,MODEL_SLOTS.tank);
+  abramsModelWrap.scale.setScalar(activeSlots.tank.scale);
+  abramsModelWrap.position.y=activeSlots.tank.groundOffset??0;
+  const loadedTank=prepareTankRig(abramsRoot,activeSlots.tank);
   const {turret:turretPivot,parts}=loadedTank;
   visualStats.turretParts=parts;
+  visualStats.tankRoadWheels=loadedTank.roadWheels?.length??0;
+  visualStats.tankTrackTextures=loadedTank.trackTextures?.length??0;
   const tankX=-5.0,tankZ=.65;
   abramsPivot.position.set(tankX,getTerrainHeight(tankX,tankZ)+.025,tankZ);
   abramsPivot.rotation.y=1.30;
@@ -861,7 +881,7 @@ async function init() {
   if(!contactTexture)contactTexture=makeContactTexture();
   visualStats.vehicleContactShadows=addVehicleContacts(vfxScene,contactTexture,tankX,tankZ,1.30,2.1,3.8,getTerrainHeight,qualityKey).length;
   const turretBase=turretPivot.position.clone();
-  abramsRig={...loadedTank,pivot:abramsPivot,chassis:tankChassis,baseYaw:turretPivot.rotation.y+(MODEL_SLOTS.tank.baseYaw??.62),recoil:0,pitchImpulse:0,rollImpulse:0,turretBase,gunBase:loadedTank.gun?.position.clone(),gunAxis:loadedTank.gun?new THREE.Vector3(0,0,1).applyQuaternion(loadedTank.gun.quaternion):null};
+  abramsRig={...loadedTank,pivot:abramsPivot,chassis:tankChassis,baseYaw:turretPivot.rotation.y+(activeSlots.tank.baseYaw??.62),gunBaseRotX:loadedTank.gun?.rotation.x??0,driveSpeed:0,recoil:0,pitchImpulse:0,rollImpulse:0,turretBase,gunBase:loadedTank.gun?.position.clone(),gunAxis:loadedTank.gun?new THREE.Vector3(0,0,1).applyQuaternion(loadedTank.gun.quaternion):null};
   turretPivot.rotation.y=abramsRig.baseYaw;
   // Cougar MRAP Recon Vehicle positioned in support along the southern lane
   const mrap = mrapGltf.scene;
@@ -881,29 +901,33 @@ async function init() {
   const soldierScale = 1.82 / rawSoldierH; // Realistic 1.82m human scale relative to Abrams!
   const soldierFootOff = -sBox.min.y * soldierScale;
 
-  enableShadows(m4Gltf.scene, true, true, 0.55);
+  if (m4Gltf) {
+    enableShadows(m4Gltf.scene, true, true, 0.55);
+    // Recalibrate M4A1 carbine materials to matte tactical polymer/parkerized steel
+    m4Gltf.scene.traverse((c) => {
+      if (c.isMesh && c.material) {
+        c.castShadow = true; c.receiveShadow = true;
+        const m = c.material.clone();
+        m.roughness = Math.max(m.roughness ?? 0.6, 0.62);
+        m.metalness = Math.min(m.metalness ?? 0.4, 0.38);
+        m.envMapIntensity = 0.38;
+        c.material = m;
+      }
+    });
+  }
 
-  // Recalibrate M4A1 carbine materials to matte tactical polymer/parkerized steel
-  m4Gltf.scene.traverse((c) => {
-    if (c.isMesh && c.material) {
-      c.castShadow = true; c.receiveShadow = true;
-      const m = c.material.clone();
-      m.roughness = Math.max(m.roughness ?? 0.6, 0.62);
-      m.metalness = Math.min(m.metalness ?? 0.4, 0.38);
-      m.envMapIntensity = 0.38;
-      c.material = m;
-    }
-  });
-
-  const externalClips=Object.fromEntries(await Promise.all(Object.entries(MODEL_SLOTS.infantry.externalClips).map(async ([action,desc])=>{
+  const externalClips=Object.fromEntries(await Promise.all(Object.entries(activeSlots.infantry.externalClips).map(async ([action,desc])=>{
     const gltf=await loadGLB(desc.url);return [action,{clip:chooseInfantryAction(gltf.animations,desc.clip),bones:resolveInfantryBones(gltf.scene)}];
   })));
   const squadConfigs=SQUAD_LAYOUT;
+  visualStats.embeddedWeaponCount=0;
+  visualStats.hasMagazineProp=false;
   for (const sc of squadConfigs) {
     const unitRoot = new THREE.Group();
     const model = SkeletonUtils.clone(natoSoldierGltf.scene);
     model.scale.setScalar(soldierScale);
     model.position.y = soldierFootOff;
+    const maxAniso = Math.min(quality.anisotropy, renderer.capabilities.getMaxAnisotropy());
     model.traverse((c) => {
       if (c.isMesh) {
         c.castShadow = true;
@@ -913,13 +937,15 @@ async function init() {
           const mats = Array.isArray(c.material) ? c.material : [c.material];
           const cloned = mats.map((m) => {
             const nm = m.clone();
-            nm.roughnessMap = null;
-            nm.metalnessMap = null;
-            nm.roughness = 0.88;
-            nm.metalness = 0.06;
-            nm.envMapIntensity = 0.28;
-            nm.color.multiply(new THREE.Color(({radio:0xe9e5d6,roll:0xd9dfc5,light:0xd8d5c8,pouch:0xf0e3c9})[sc.gear]));
-            if (nm.map) nm.map.anisotropy = Math.min(quality.anisotropy, renderer.capabilities.getMaxAnisotropy());
+            if (!activeSlots.infantry.preserveMaterials) {
+              nm.roughnessMap = null;
+              nm.metalnessMap = null;
+              nm.roughness = 0.88;
+              nm.metalness = 0.06;
+              nm.envMapIntensity = 0.28;
+              nm.color.multiply(new THREE.Color(({radio:0xe9e5d6,roll:0xd9dfc5,light:0xd8d5c8,pouch:0xf0e3c9})[sc.gear]));
+            }
+            if (nm.map) nm.map.anisotropy = maxAniso;
             return nm;
           });
           c.material = Array.isArray(c.material) ? cloned : cloned[0];
@@ -927,8 +953,6 @@ async function init() {
       }
     });
 
-    const m4 = m4Gltf.scene.clone(true);
-    m4.scale.setScalar(1.06);
     unitRoot.add(model);
     unitRoot.position.set(sc.x, getTerrainHeight(sc.x, sc.z), sc.z);
     unitRoot.rotation.y = sc.yaw;
@@ -944,22 +968,36 @@ async function init() {
     const actions = Object.fromEntries(natoSoldierGltf.animations.map(clip=>[clip.name.toLowerCase(),mixer.clipAction(clip)]));
     for(const action of ['walk','run']){
       const ext=externalClips[action];
-      actions[action]=mixer.clipAction(ext?remapInfantryClip(ext.clip,bones,ext.bones):chooseInfantryAction(natoSoldierGltf.animations,MODEL_SLOTS.infantry.nativeClips[action]));
+      actions[action]=mixer.clipAction(ext?remapInfantryClip(ext.clip,bones,ext.bones):chooseInfantryAction(natoSoldierGltf.animations,activeSlots.infantry.nativeClips[action]));
     }
     const hand = bones.RightHand || null;
-    if (hand) hand.add(m4);
-    else unitRoot.add(m4);
+    let weapon = null;
+    let weaponBaseScale = new THREE.Vector3(1.06, 1.06, 1.06);
+    if (activeSlots.infantry.embeddedWeapon) {
+      weapon = model.getObjectByName(activeSlots.infantry.embeddedWeapon);
+      if (!weapon) throw Error('Embedded weapon not found: ' + activeSlots.infantry.embeddedWeapon);
+      weaponBaseScale = new THREE.Vector3(1, 1, 1);
+      if (hand && weapon.parent !== hand) hand.attach(weapon);
+      visualStats.embeddedWeaponCount++;
+    } else {
+      weapon = m4Gltf.scene.clone(true);
+      weapon.scale.setScalar(1.06);
+      if (hand) hand.add(weapon);
+      else unitRoot.add(weapon);
+    }
+    const mag = prepareMagazineProp(weapon);
+    if (mag) visualStats.hasMagazineProp = true;
 
     const contact = addContact(sc.x, sc.z, sc.yaw, 0.64, sc.stance==="prone"?1.24:0.74, quality.contactOpacity * 0.86);
     mixers.push(mixer);
     const unit = {
-      root: unitRoot, model, cfg: sc, weapon: m4, magazine:prepareMagazineProp(m4), bones, handAttached: Boolean(hand), contact,
+      root: unitRoot, model, cfg: sc, weapon, weaponBaseScale, magazine: mag, bones, handAttached: Boolean(hand), contact,
       restPose: captureRestPose(bones), actions, mixer, modelBase:{position:model.position.clone(),quaternion:model.quaternion.clone()}, recoil:0, state:"watch",
       phase: random() * Math.PI * 2,
       tMove: 0.35,
       dirMove: 1,
     };
-    visualStats.infantryGearParts=(visualStats.infantryGearParts??0)+addInfantryGear(unit);
+    visualStats.infantryGearParts=(visualStats.infantryGearParts??0)+(activeSlots.infantry.proceduralGear!==false?addInfantryGear(unit):0);
     unit.state=sc.stance??"watch";unit.action="aim";
     applyInfantryStance(unit,unit.state,0);
     applyRifleGripPose(unit, 0);
@@ -1111,6 +1149,7 @@ async function init() {
   setCamera('overview', true);
   renderer.shadowMap.needsUpdate = true;
   previousNow = performance.now();
+  visualStats.sceneLoadMs = Math.round((performance.now() - initStartMs) * 10) / 10;
   ready = true;
 }
 
@@ -1230,7 +1269,9 @@ function applyRifleGripPose(u, t) {
   if (!b || !b.Spine || !b.RightArm || !b.RightForeArm || !b.RightHand || !b.LeftArm || !b.LeftForeArm || !b.LeftHand) return;
 
   u.root.updateMatrixWorld(true);
-  b.Spine.getWorldPosition(_ikSpinePos);
+  const anchorBone = (activeSlots.infantry.embeddedWeapon && (b.Spine2 || b.Spine1)) || b.Spine;
+  anchorBone.getWorldPosition(_ikSpinePos);
+  if (activeSlots.infantry.embeddedWeapon && u.action === 'cover') _ikSpinePos.y += 0.08;
 
   // Soldier facing basis in world space (unitRoot +Z is forward, soldier's right is fwd x up)
   const yaw = u.root.rotation.y;
@@ -1257,7 +1298,7 @@ function applyRifleGripPose(u, t) {
   _ikRiflePos.addScaledVector(_ikUp,-reload*.14).addScaledVector(_ikRight,reload*.035);
   if(u.state==="prone")_ikRiflePos.addScaledVector(_ikUp,.035+reload*.10);
   _ikRifleQuat.setFromEuler(new THREE.Euler(aimPitch, aimYaw, rush?.37:lowReady?.21:.045+(.07*Math.sin(u.phase))+reload*.82, 'YXZ'));
-  _ikMatRifle.compose(_ikRiflePos, _ikRifleQuat, _ikRifleScale);
+  _ikMatRifle.compose(_ikRiflePos, _ikRifleQuat, u.weaponBaseScale ?? _ikRifleScale);
 
   // Exact world-space grip targets on the M4A1 (pistol grip + forward handguard)
   _ikRightGrip.set(0.0, -0.055, -0.03).applyMatrix4(_ikMatRifle);
@@ -1299,8 +1340,10 @@ function advanceDemo(dt) {
       abramsRig.turret.rotation.y = abramsRig.baseYaw + Math.sin(elapsed * 0.42) * 0.08;
       abramsRig.turret.position.copy(abramsRig.turretBase);
       if(abramsRig.gun){
+        abramsRig.gun.rotation.x = (abramsRig.gunBaseRotX ?? 0) - 0.03 + Math.sin(elapsed * 0.65) * 0.045;
         abramsRig.gun.position.copy(abramsRig.gunBase).addScaledVector(abramsRig.gunAxis,-abramsRig.recoil*.18);
       }else abramsRig.turret.position.z -= abramsRig.recoil * .18;
+      if(abramsRig.driveSpeed) advanceTankDrive(abramsRig, abramsRig.driveSpeed * dt);
     }
 
     // Keyed visual performance: no changes to simulation or combat rules.
@@ -1325,7 +1368,7 @@ function advanceDemo(dt) {
         u.root.updateMatrixWorld(true);
         if(pose.state==='rush'){
           const hip=u.root.worldToLocal(u.bones.Hips.getWorldPosition(new THREE.Vector3()));
-          u.model.rotateX(.30);
+          u.model.rotateX(activeSlots.infantry.embeddedWeapon ? .38 : .30);
           u.root.updateMatrixWorld(true);
           const shifted=u.root.worldToLocal(u.bones.Hips.getWorldPosition(new THREE.Vector3()));
           u.model.position.add(hip.sub(shifted));
@@ -1419,7 +1462,24 @@ function infantryVisualPose(u){
 // QA Hook for automated Playwright verification
 window.__DEMO__ = {
   get ready() { return ready; },
-  ...(params.get("qa")==="1" ? { getSceneForTest:()=>({scene,vfxScene,camera,qualityKey}), setAOForTest:enabled=>{
+  ...(params.get("qa")==="1" ? { getSceneForTest:()=>({scene,vfxScene,camera,qualityKey}),
+    getTankRigDiagnostics:()=>{
+      if(!abramsRig)return null;
+      const m=tankMuzzle(abramsRig);
+      return {mode:abramsRig.mode,turretYaw:abramsRig.turret.rotation.y,gunPitch:abramsRig.gun?.rotation.x??null,
+        muzzleOrigin:m.origin.toArray(),muzzleDirection:m.direction.toArray(),
+        trackOffset:abramsRig.trackOffset??0,wheelAngle:abramsRig.wheelAngle??0,
+        roadWheelCount:abramsRig.roadWheels?.length??0,trackTextureCount:abramsRig.trackTextures?.length??0,
+        trackBeltOffsets:(abramsRig.trackTextures??[]).slice(0,2).map(t=>t.offset.y),
+        firstWheelRotX:abramsRig.roadWheels?.[0]?.rotation.x??null};
+    },
+    setTankDriveForTest:speed=>{ if(abramsRig) abramsRig.driveSpeed = Number(speed)||0; return abramsRig?.driveSpeed??0; },
+    setCameraPoseForTest:(pos,target,fov=42)=>{
+      camLerp=null; camera.position.set(pos[0],pos[1],pos[2]); controls.target.set(target[0],target[1],target[2]);
+      camera.fov=fov; camera.updateProjectionMatrix(); controls.update();
+      renderer.shadowMap.needsUpdate=true; renderFrame();
+    },
+    setAOForTest:enabled=>{
     if(!qaPaused||!gtaoPass)return false;
     gtaoPass.enabled=!!enabled;renderer.shadowMap.needsUpdate=true;renderFrame();return true;
   }, captureSquadActionForTest:(action,actor=0,options={})=>{

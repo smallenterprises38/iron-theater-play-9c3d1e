@@ -11,14 +11,14 @@ const THREE=await import('three');
 const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
 const {RGBELoader}=await import('three/addons/loaders/RGBELoader.js');
 const root=fileURLToPath(new URL('../',import.meta.url));
-const quality=process.argv[2]||'desktop', output=process.argv[3]?path.resolve(process.argv[3]):null;
+const quality=process.argv[2]||'desktop', output=process.argv[3]?path.resolve(process.argv[3]):null, modelPreset=process.env.IRON_MODELS||'';
 if(!['desktop','balanced','mobile'].includes(quality))throw new Error('Invalid quality');
 if(output)await fs.mkdir(output,{recursive:true});
 const els=new Map();
 const el=()=>({style:{},classList:{add(){},toggle(){},remove(){}},addEventListener(){},appendChild(){},setAttribute(){},textContent:'',value:''});
 globalThis.document={getElementById(id){if(!els.has(id))els.set(id,el());return els.get(id);},querySelectorAll:()=>[]};
 globalThis.window={innerWidth:1280,innerHeight:720,devicePixelRatio:1,addEventListener(){}};
-globalThis.location={search:'?qa=1&quality='+quality+'&seed=2026',href:'http://localhost/demo.html?qa=1',assign(){}};
+globalThis.location={search:'?qa=1&quality='+quality+'&seed=2026'+(modelPreset?'&models='+modelPreset:''),href:'http://localhost/demo.html?qa=1',assign(){}};
 globalThis.matchMedia=()=>({matches:false});
 globalThis.requestAnimationFrame=()=>1;
 globalThis.self=globalThis;
@@ -63,7 +63,9 @@ for(const scene of [data.scene,data.vfxScene]){
     triangles+=(o.geometry.index?.count||p.count)/3*(o.isInstancedMesh?o.count:1);
   });
 }
-if(invalid||stats.squadCount!==4||stats.ruinedBuildings!==1||stats.turretParts!==9||stats.treeTriangles>250000||!(stats.triangles<1600000)||skinned!==4)throw new Error(JSON.stringify({stats,invalid,skinned}));
+const expectedTurretParts=stats.tankModelMode==='articulated'?5:9;
+const skinnedOk=stats.modelPreset==='legacy'?skinned===4:skinned>=4;
+if(invalid||stats.squadCount!==4||stats.ruinedBuildings!==1||stats.turretParts!==expectedTurretParts||stats.treeTriangles>250000||!(stats.triangles<1600000)||!skinnedOk)throw new Error(JSON.stringify({stats,invalid,skinned}));
 console.log(JSON.stringify({quality,stats,diagnostics,meshes,triangles,skinned,invalid,mode:'assembly only; not GPU rendering'},null,2));
 if(output){
   // Optional actual-scene geometry capture for a separate offline 3D inspection.
@@ -124,12 +126,15 @@ if(stats.artRevision==='4.8'){
     assertV48Pose(rush,stats.bagHeight);
     console.log('V48 rush '+actor+' '+JSON.stringify(rush.visual));
     const rel=demo.captureSquadActionForTest('reload',actor);
-    assertV48Pose(rel,stats.bagHeight);
+    if(stats.hasMagazineProp)assertV48Pose(rel,stats.bagHeight);
+    else if(!(rel.visual.muzzleHeight>=.10&&rel.visual.magazineOffset>.90))throw Error('Test-model reload pose failed '+JSON.stringify(rel.visual));
     console.log('V48 reload '+actor+' '+JSON.stringify(rel.visual));
   }
   for(const phase of [.11,.89]){
     const c=demo.captureSquadActionForTest('reload',0,{reloadPhase:phase,detail:true});
-    assertV48Pose(c,stats.bagHeight);console.log('V48 reload endpoint '+JSON.stringify(c.visual));
+    if(stats.hasMagazineProp)assertV48Pose(c,stats.bagHeight);
+    else if(!(c.visual.muzzleHeight>=.10))throw Error('Test-model reload endpoint failed '+JSON.stringify(c.visual));
+    console.log('V48 reload endpoint '+JSON.stringify(c.visual));
   }
 }
 const beforeDamage=demo.getStats();
@@ -148,4 +153,3 @@ if(['4.3','4.4','4.5','4.6','4.7','4.8'].includes(beforeDamage.artRevision)){
   if(demo.getStats().cannonFlashActive!==0)throw new Error('V4.3 cannon flash did not expire');
   console.log('V4.3 architectural, atmosphere and flash lifecycle: PASS (assembly only).');
 }
-console.log('Damage geometry swap and salvo limits: PASS (assembly only).');
