@@ -34,8 +34,13 @@ function house(spec,mats){
     if(!pools.has(mat))pools.set(mat,[]);pools.get(mat).push(geo);
   };
   const b=(mat,w,h,d,x,y,z,rx=0,ry=0,rz=0)=>fixture(brickBox(w,h,d),mat,x,y,z,rx,ry,rz);
-  const {w,d,h,rise,type}=spec, wall=mats[spec.finish], roof=mats[spec.roof], thick=.28;
+  const {w,d,h,rise,type}=spec, thick=.28;
   const tall=h>4.5, destroyed=type==='ruin';
+  const wall=destroyed&&spec.finish!=='stone'?(mats.ruinPlaster??mats[spec.finish]):mats[spec.finish],roof=mats[spec.roof];
+  const ashlar=mats.quoin??mats.stone, sash=mats.sash??mats.trim,
+        shutter=mats['shutter-'+(spec.shutters||'green')]??mats.shutter;
+  const metrics={style:spec.style??type,quoins:0,lintels:0,shutters:0,dormers:0,porches:0,doorPanels:0};
+  let doorX=0,doorTop=2.4;
   b(mats.stone,w+.22,.50,d+.22,0,.12,0);
   b(mats.floor,w-.08,.15,d-.08,0,.36,0);
   // Wall bays constructed as lintel/sill/pier segments, not glass painted on solid blocks.
@@ -60,6 +65,7 @@ function house(spec,mats){
         const openH=garage?Math.min(story-.3,2.2):door?Math.min(2.15,story-.2):Math.min(1.48,story*.60);
         const sill=door?0:.78, top=Math.max(.08,story-sill-openH);
         const pier=(span-winW)/2;
+        if(door){doorX=cx;doorTop=y0+openH;}
         add(wall,pier+.01,story,thick,cx-winW/2-pier/2,y0+story/2,depth);
         add(wall,pier+.01,story,thick,cx+winW/2+pier/2,y0+story/2,depth);
         if(sill>0)add(wall,winW,sill,thick,cx,y0+sill/2,depth);
@@ -67,29 +73,58 @@ function house(spec,mats){
         const oy=y0+sill+openH/2;
         if(door){
           add(garage?mats.metal:mats.door,winW-.07,openH-.06,.05,cx,oy,depth-.08);
-          if(!garage)add(mats.metal,.045,.045,.09,cx+winW*.32,oy,depth-.025);
+          // Real recessed panels and rail detail; avoid a flat dark rectangle.
+          const doorMat=garage?mats.wood:mats.door;
+          const panelCount=garage?8:3;
+          for(let k=0;k<panelCount;k++){
+            const px=cx-winW*.43+(k+.5)*winW*.86/panelCount;
+            add(doorMat,winW*.79/panelCount,openH-.19,.055,px,oy,depth-.027);
+            metrics.doorPanels++;
+          }
+          for(const sy of [-1,1])add(garage?mats.metal:mats.frame,winW*.88,.09,.07,cx,oy+sy*openH*.33,depth+.003);
+          if(!garage)add(mats.metal,.045,.045,.09,cx+winW*.32,oy,depth+.035);
+          else add(mats.frame,.055,openH-.12,.07,cx,oy,depth+.015);
+          if(!destroyed){add(ashlar,winW+.30,.19,.33,cx,doorTop+.055,depth+.025);metrics.lintels++;}
+
         } else {
           const broken=destroyed&&hash(cx,level+.3)>.36;
           if(!broken)add(mats.glass,winW-.08,openH-.08,.04,cx,oy,depth-.09);
           else add(mats.dark,winW-.13,openH-.12,.04,cx,oy,depth-.16);
           for(const sgn of [-1,1]){
-            add(mats.trim,.085,openH+.08,.11,cx+sgn*winW*.5,oy,depth+.065);
-            add(mats.trim,winW+.13,.085,.11,cx,oy+sgn*openH*.5,depth+.065);
+            add(sash,.085,openH+.08,.14,cx+sgn*winW*.5,oy,depth+.065);
+            add(sash,winW+.13,.085,.14,cx,oy+sgn*openH*.5,depth+.065);
           }
           add(mats.frame,.045,openH-.04,.055,cx,oy,depth+.015);
           if(!broken)add(mats.frame,winW-.04,.045,.055,cx,oy+.07,depth+.015);
-          add(mats.stone,winW+.24,.105,.35,cx,y0+sill-.04,depth+.07);
-          if(type==='house' && spec.finish!=='brick' && hash(cx,level+9)>.3){
+          add(ashlar,winW+.29,.13,.43,cx,y0+sill-.04,depth+.08);
+          if(!destroyed||!damage){
+            const lintel=spec.finish==='brick'?mats.brick:ashlar;
+            add(lintel,winW+.30,.19,.34,cx,y0+sill+openH+.095,depth+.06);
+            metrics.lintels++;
+            // Sill drip edge gives a narrow shadow rather than a painted line.
+            add(sash,winW+.18,.045,.08,cx,y0+sill-.105,depth+.28);
+          }
+          if(type==='house' && spec.finish!=='brick' && (front||hash(cx,level+9)>.36)){
             for(const sign of [-1,1]){
               const sw=winW*.34;
-              add(mats.shutter,sw,openH+.06,.07,cx+sign*(winW*.5+sw*.54),oy,depth+.13);
-              for(let k=0;k<6;k++)add(mats.frame,sw*.82,.023,.04,cx+sign*(winW*.5+sw*.54),oy-openH*.38+k*openH*.15,depth+.18);
+              add(shutter,sw,openH+.06,.07,cx+sign*(winW*.5+sw*.54),oy,depth+.13);
+              metrics.shutters++;
+              for(let k=0;k<8;k++)add(shutter,sw*.83,.045,.045,cx+sign*(winW*.5+sw*.54),oy-openH*.40+k*openH*.11,depth+.18);
+              for(const sy of [-1,1])add(mats.frame,sw*.82,.055,.05,cx+sign*(winW*.5+sw*.54),oy+sy*openH*.37,depth+.19);
             }
           }
         }
       }
     }
-    if(!damage)add(mats.stone,length+.09,.12,.34,0,h-.05,depth);
+    if(!damage){
+      add(ashlar,length+.09,.15,.37,0,h-.07,depth);
+      if(tall&&!destroyed&&spec.style!=='brick-workshop')add(ashlar,length+.035,.10,.32,0,.42+story,depth+.025);
+      // Alternating dressed stone blocks wrap visible corners; no new material per block.
+      if(!destroyed&&type!=='barn')for(const sign of [-1,1])for(let q=0;q<Math.floor((h-.56)/.44);q++){
+        const len=q%2===0?.37:.25;
+        add(ashlar,len,.38,.32,sign*(length/2-len*.5+.018),.66+q*.44,depth+.055);metrics.quoins++;
+      }
+    }
   }
   // +Z is the street-facing side; nearest ruined wing has missing upper bays.
   facade(w,d/2,0,true,destroyed);facade(w,d/2,Math.PI,false,false);
@@ -138,16 +173,55 @@ function house(spec,mats){
     b(mats.brick,.59,1.35,.61,-w*.28,h+rise*.7+.67,-d*.13);
     b(mats.stone,.72,.10,.72,-w*.28,h+rise*.7+1.37,-d*.13);
   }
-  // Add real porch steps. No floating facades.
-  b(mats.stone,1.32,.19,.52,0,.28,d/2+.24);
-  b(mats.stone,1.52,.11,.70,0,.16,d/2+.47);
+  // Gabled roof dormers differ by plot. Their front wall is above the main
+  // slope; the cheeks/tail intersect the parent roof instead of floating.
+  if(!destroyed&&spec.dormers){
+    const dormerMat=mats.dormer??mats.trim;
+    for(let i=0;i<spec.dormers;i++){
+      const x=spec.dormers===1?-w*.22:(i===0?-w*.24:w*.23);
+      const z=d*.30, dw=1.35, base=h+rise*(1-z/(d*.5))+.07,dh=.73,dr=.47,dd=1.23;
+      b(dormerMat,dw,dh,.12,x,base+dh/2,z);
+      fixture(gable(dw,dr,.13),dormerMat,x,base+dh,z);
+      for(const sign of [-1,1]){
+        b(dormerMat,.11,dh,dd,x+sign*(dw*.5-.05),base+dh*.42,z-dd*.5);
+        const ds=Math.atan2(dr,dw*.5),len=(dw*.5+.12)/Math.cos(ds);
+        b(roof,len,.095,dd+.25,x+sign*(dw*.5+.12)*.5,base+dh+dr*.45,z-dd*.5+.03,0,0,-sign*ds);
+        b(mats.wood,.07,.07,dd+.25,x+sign*(dw*.5+.10),base+dh-.045,z-dd*.5+.03);
+      }
+      b(mats.glass,.58,.50,.045,x,base+.35,z+.075);
+      b(sash,.07,.60,.055,x-.33,base+.35,z+.105);
+      b(sash,.07,.60,.055,x+.33,base+.35,z+.105);
+      b(sash,.72,.07,.055,x,base+.65,z+.105);
+      b(sash,.72,.08,.19,x,base+.035,z+.105);
+      b(mats.frame,.035,.49,.055,x,base+.35,z+.105);
+      b(mats.frame,.56,.035,.055,x,base+.35,z+.105);
+      metrics.dormers++;
+    }
+  }
+  // Match steps and canopy to the actual door bay, not the house centre.
+  b(ashlar,1.32,.19,.52,doorX,.28,d/2+.24);
+  b(ashlar,1.52,.11,.70,doorX,.16,d/2+.47);
+  if(!destroyed&&spec.porch){
+    const eave=doorTop+.20,z=d/2+.42;
+    b(roof,1.72,.10,.86,doorX,eave,z,.20);
+    b(mats.wood,1.68,.105,.09,doorX,eave-.11,d/2+.79);
+    for(const sign of [-1,1]){
+      b(mats.wood,.12,eave-.23,.12,doorX+sign*.69,(eave+.13)*.5,d/2+.70);
+      b(ashlar,.23,.20,.23,doorX+sign*.69,.19,d/2+.70);
+    }
+    metrics.porches++;
+  }
+  if(!destroyed&&type!=='barn'){
+    b(mats.brick,.24,.22,.24,-w*.28-.12,h+rise*.7+1.53,-d*.13);
+    b(mats.brick,.24,.22,.24,-w*.28+.12,h+rise*.7+1.53,-d*.13);
+  }
   for(const [mat,geos] of pools){
     const merged=mergeGeometries(geos,false); if(!merged)throw new Error('incompatible village geometry');
     for(const g of geos)g.dispose();
     const mesh=new THREE.Mesh(merged,mat);mesh.castShadow=true;mesh.receiveShadow=true;root.add(mesh);
   }
   root.position.set(spec.x,terrainHeight(spec.x,spec.z)-.10,spec.z);
-  root.rotation.y=spec.yaw;root.userData.ruined=destroyed;return root;
+  root.rotation.y=spec.yaw;root.userData.ruined=destroyed;root.userData.architecture=metrics;return root;
 }
 export function buildVillage(scene,mats){
   const roots=BUILDINGS.map(b=>house(b,mats));roots.forEach(x=>scene.add(x));return roots;
@@ -155,10 +229,12 @@ export function buildVillage(scene,mats){
 
 // Surface weathering uses world-independent local coordinates; no extra texture
 // fetches or post-processing needed. Remains a standard PBR material.
-export function weatherArchitecture(material,{roof=false,plaster=false,ground=false,interior=false}={}){
+export function weatherArchitecture(material,{roof=false,plaster=false,ground=false,interior=false,plasterTint=null}={}){
   const mode=roof?'roof':plaster?'plaster':ground?'ground':interior?'interior':'masonry';
-  material.customProgramCacheKey=()=>`it-v41-weather-${mode}`;
+  material.customProgramCacheKey=()=>`it-v43-weather-${mode}`;
   material.onBeforeCompile=shader=>{
+    const tint=plasterTint??[.40,.32,.22,0];
+    shader.uniforms.itRenderTint={value:new THREE.Vector4(...tint)};
     // Local building coordinates are metric; ground uses instance-transformed world
     // coordinates so neighbouring paving slabs are not identical.
     shader.vertexShader=shader.vertexShader.replace('#include <common>','#include <common>\nvarying vec3 itBuildingPos;').replace('#include <begin_vertex>',`#include <begin_vertex>
@@ -166,6 +242,7 @@ export function weatherArchitecture(material,{roof=false,plaster=false,ground=fa
       ${ground?'#ifdef USE_INSTANCING\nitBuildingPos=(instanceMatrix*vec4(transformed,1.0)).xyz;\n#endif':''}`);
     shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
 varying vec3 itBuildingPos;
+uniform vec4 itRenderTint;
 float itBHash(vec2 q){q=fract(q*vec2(123.4,456.7));q+=dot(q,q+45.3);return fract(q.x*q.y);}
 float itBNoise(vec2 q){vec2 i=floor(q),f=fract(q);f=f*f*(3.0-2.0*f);return mix(mix(itBHash(i),itBHash(i+vec2(1.,0.)),f.x),mix(itBHash(i+vec2(0.,1.)),itBHash(i+vec2(1.)),f.x),f.y);}
 vec2 itWallUV(vec3 p){
@@ -185,9 +262,17 @@ float itPlasterGrain(vec2 q){
       float itBuildingGrain=itPlasterGrain(itBQ);
       float itBuildingBlotch=smoothstep(.43,.73,itBNoise(itBQ*.83+3.0)*.63+itBNoise(itBQ*3.1)*.37);
       float itBuildingStreak=itBNoise(vec2(itBQ.x*6.5,itBQ.y*.52));
+      float itRunoff=smoothstep(.57,.84,itBNoise(vec2(itBQ.x*9.5+4.0,itBQ.y*.35)));
+      float itRunoffLength=smoothstep(.25,.68,itBNoise(vec2(itBQ.x*2.7,itBQ.y*.85)));
+      float itDampBand=max(1.0-smoothstep(.08,.72,abs(itBuildingPos.y-1.10)),1.0-smoothstep(.08,.74,abs(itBuildingPos.y-3.49)));
+      float itRain=itRunoff*itRunoffLength*(.36+.64*itDampBand);
       float itBuildingDamp=(1.0-smoothstep(.10,1.1+itBNoise(itBQ*1.1)*.9,itBuildingPos.y));
       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(itBuildingLuma),${roof?'.20':'.10'});
       ${plaster?`
+        // Recoat with warm limewash/cream or scorched old plaster, while
+        // retaining the photographic albedo at high spatial frequencies.
+        float itPhotoDetail=.69+.42*clamp(itBuildingLuma*2.2,0.,1.);
+        diffuseColor.rgb=mix(diffuseColor.rgb,itRenderTint.rgb*itPhotoDetail,itRenderTint.w);
         // Mottled render, plaster pores and discoloured exposed substrate.
         float itFlake=smoothstep(.60,.78,itBNoise(itBQ*4.4)*.60+itBNoise(itBQ*.75)*.40);
         float itHair=1.0-smoothstep(.015,.05,abs(fract(itBQ.x*.71+itBNoise(itBQ*2.7)*.47)-.5));
@@ -196,7 +281,7 @@ float itPlasterGrain(vec2 q){
         diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(.58,.47,.36),itFlake*.53);
         diffuseColor.rgb*=1.0-itBuildingBlotch*.28-itHair*.30;
         diffuseColor.rgb*=1.0-itBuildingDamp*.36;
-        diffuseColor.rgb*=1.0-smoothstep(.55,.82,itBuildingStreak)*.15;
+        diffuseColor.rgb*=1.0-smoothstep(.55,.82,itBuildingStreak)*.13-itRain*.25;
       `:roof?`
         diffuseColor.rgb*=.68+itBuildingGrain*.45;
         diffuseColor.rgb*=1.0-itBuildingBlotch*.23;
@@ -207,7 +292,7 @@ float itPlasterGrain(vec2 q){
         diffuseColor.rgb*=.50+itBuildingGrain*.45;
       `:`
         diffuseColor.rgb*=.72+itBuildingGrain*.42;
-        diffuseColor.rgb*=1.0-itBuildingBlotch*.24-itBuildingDamp*.24;
+        diffuseColor.rgb*=1.0-itBuildingBlotch*.24-itBuildingDamp*.24-itRain*.18;
       `}
       `);
     if(plaster||ground){

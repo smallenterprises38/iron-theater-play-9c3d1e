@@ -17,6 +17,7 @@ import { calibrateVehicleMaterials, attachAbramsTurret, weaponMuzzle, captureRes
 import { makeContactTexture, createContactShadow, projectContactShadow, addVehicleContacts } from './contact-shadow.js';
 
 import { makeBattleSky, makeHorizonSmoke } from './atmosphere.js';
+import { makeBattleEffectTextures, makeRuinFire, makeCannonFlashPool } from './battle-effects.js';
 import { buildBattlefieldDressing } from './battlefield-dressing.js';
 
 const wrap = document.getElementById('canvas-wrap');
@@ -392,6 +393,7 @@ class CombatVFX {
     this.craters = [];
     this.group = new THREE.Group();
     vfxScene.add(this.group);
+    this.cannonFlash=makeCannonFlashPool(this.group,texs.cannonFlash);
     this.decalGroup = new THREE.Group();
     scene.add(this.decalGroup);
     vfxScene.add(new THREE.AmbientLight(0xffffff, 0.9));
@@ -440,15 +442,14 @@ class CombatVFX {
 
   spawnMuzzleBlast(pos, dir, isCannon = true) {
     if (isCannon) {
-      // Sudden Strike 4 style sharp golden-white muzzle blast + wide warm ground dust shockwave
-      this.spawnSprite(this.texFlash, pos.clone().addScaledVector(dir, .72), dir.clone().multiplyScalar(4.4), .85, 1.6, .10, 0xfff3cc, 1.0, true, 0.85, 0);
-      this.spawnSprite(this.texFire, pos.clone().addScaledVector(dir, 1.05), dir.clone().multiplyScalar(4.8), .65, 1.85, .17, 0xffae44, 0.92, true, 0.88, 0.15);
+      // Directional, short-lived core at the articulated barrel tip.
+      this.cannonFlash.trigger(pos,dir);
       // Forward muzzle smoke puff (warm dusty tan-grey)
       for (let i = 0; i < detailCount(6); i++) {
         const spread = new THREE.Vector3((random() - 0.5) * 2.2, random() * 0.9, (random() - 0.5) * 2.2);
-        this.spawnSprite(this.texSmoke, pos.clone().addScaledVector(dir, 1.3 + random() * .8),
+        this.spawnSprite(this.texSmoke, pos.clone().addScaledVector(dir, 1.15 + random() * .8),
           dir.clone().multiplyScalar(3.0 + random() * 2.5).add(spread),
-          0.85, 3.2 + random() * 1.1, 2.2 + random() * 1.4, 0xc4baaa, 0.44, false, 0.92, 0.45);
+          1.25, 4.1 + random() * 1.3, 2.2 + random() * 1.4, 0xb9afa0, 0.62, false, 0.96, 0.45, 2);
       }
       // Ground dust shockwave kicked up under the cannon barrel
       const groundPos = pos.clone();
@@ -459,7 +460,7 @@ class CombatVFX {
         const spd = 2.6 + random() * 2.0;
         this.spawnSprite(this.texSmoke, groundPos.clone().add(new THREE.Vector3(Math.cos(a) * 0.7, 0.1, Math.sin(a) * 0.7)),
           new THREE.Vector3(Math.cos(a) * spd, 0.4 + random() * 0.5, Math.sin(a) * spd),
-          1.4, 5.2, 2.4 + random() * 1.1, 0xb8aa94, 0.38, false, 0.90, 0.28);
+          1.6, 5.2, 2.4 + random() * 1.1, 0xb8aa94, 0.48, false, 0.95, 0.28, 2);
       }
       this.pulseLight(pos.clone().addScaledVector(dir, 1.2), 0xffb858, 18, 26, 0.22);
     } else {
@@ -567,22 +568,6 @@ class CombatVFX {
   }
 
   // Continuous CoH3-style billowing sunlit dusty smoke & flickering fire at burning strongpoint
-  spawnAmbientFireAndSmoke(pos, dt) {
-    if (random() < dt * 5) {
-      this.spawnSprite(this.texFire,
-        pos.clone().add(new THREE.Vector3((random() - 0.5) * 0.85, 0.35 + random() * 0.35, (random() - 0.5) * 0.85)),
-        new THREE.Vector3(0.25 + (random() - 0.5) * 0.4, 1.3 + random() * 0.9, -0.15 + (random() - 0.5) * 0.4),
-        0.55, 1.45, 0.50 + random() * 0.3, random() > 0.35 ? 0xffab5d : 0xffe0a0, 0.92, true, 0.95, 0.4, 0);
-    }
-    if (random() < dt * 4.0) {
-      const tints = [0x625e55, 0x7f796e, 0x938e83, 0x68665d];
-      this.spawnSprite(this.texSmoke,
-        pos.clone().add(new THREE.Vector3((random() - 0.5) * 1.1, 1.0, (random() - 0.5) * 1.1)),
-        new THREE.Vector3(1.15 + (random() - 0.5) * 0.5, 1.55 + random() * .85, -0.55 + (random() - 0.5) * 0.5),
-        1.15, 5.0 + random() * 1.8, 6.2 + random() * 2.2, tints[Math.floor(random() * tints.length)], 0.48, false, 0.985, 0.25, 0);
-    }
-  }
-
   // Drifting sunlit battlefield haze clouds across the square (CoH3 atmosphere)
   spawnDriftingDustHaze(pos, dt) {
     if (random() < dt * 1.8) {
@@ -594,6 +579,7 @@ class CombatVFX {
   }
 
   update(dt) {
+    this.cannonFlash.update(dt);
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.age += dt;
@@ -606,7 +592,7 @@ class CombatVFX {
       p.sp.position.addScaledVector(p.vel, dt);
       p.sp.scale.setScalar(THREE.MathUtils.lerp(p.size0, p.size1, Math.pow(t, 0.65)));
       p.mat.rotation += p.rotSpeed * dt;
-      const fadeIn = Math.min(1, t * (p.additive ? 12 : 5));
+      const fadeIn = Math.min(1, Math.max(p.priority===2&&!p.additive?.50:0,t * (p.additive ? 12 : 5)));
       const fadeOut = Math.pow(1 - t, p.additive ? 1.08 : 1.35);
       p.mat.opacity = p.maxOpacity * fadeIn * fadeOut;
     }
@@ -699,13 +685,19 @@ function setCamera(name, instant = false) {
 // ============================================================================
 // 10. MAIN SCENE ASSEMBLY
 // ============================================================================
-let ambientSmoke, vfx, abramsRig, squadUnits = [], mixers = [], totalTriangles = 0;
+let ambientSmoke, ruinFire, vfx, abramsRig, squadUnits = [], mixers = [], totalTriangles = 0;
 let burningPos = new THREE.Vector3(9.4, 0.2, -6.5);
 let burningLight = null;
 let contactTexture = null;
 let ready = false;
 let villageRoots=[],villageMats=null;
-const visualStats={artRevision:"4.2",detailWidth:SLICE.half*2,landscapeWidth:SLICE.visualHalf*2,buildings:0,ruinedBuildings:0,treeCount:0,treeTriangles:0,grassTufts:0,turretParts:0};
+const visualStats={artRevision:"4.3",detailWidth:SLICE.half*2,landscapeWidth:SLICE.visualHalf*2,buildings:0,ruinedBuildings:0,treeCount:0,treeTriangles:0,grassTufts:0,turretParts:0};
+function refreshArchitectureStats(){
+  const metrics=villageRoots.map(r=>r.userData.architecture||{});
+  for(const key of ['quoins','lintels','shutters','dormers','porches','doorPanels'])visualStats[key]=metrics.reduce((sum,m)=>sum+(m[key]||0),0);
+  visualStats.architectureStyles=new Set(metrics.map(m=>m.style)).size;
+}
+
 function addContact(x, z, yaw, rx, rz, opacity = Math.min(.64,quality.contactOpacity+.14)) {
   if (!contactTexture) contactTexture = makeContactTexture();
   const contact = createContactShadow(contactTexture, opacity, rx, rz);
@@ -727,13 +719,11 @@ async function init() {
   const terrainMesh=await buildTerrain();
 
   setProgress(24, 'Loading Abrams M1A2 SEPv3, Cougar MRAP & NATO Infantry...');
-  const [abramsGltf, mrapGltf, natoSoldierGltf, m4Gltf, vfxSmoke, vfxFire, vfxFlash, vfxCrater] = await Promise.all([
+  const [abramsGltf, mrapGltf, natoSoldierGltf, m4Gltf, vfxFlash, vfxCrater] = await Promise.all([
     loadGLB('./demo/assets/abrams_m1a2.glb'),
     loadGLB('./assets/models/recon_mrap.glb'),
     loadGLB('./demo/assets/soldier_nato_opt.glb'),
     loadGLB('./demo/assets/m4a1_carbine.glb'),
-    loadTex('./demo/assets/vfx_smoke_dusty.png', true),
-    loadTex('./demo/assets/vfx_fire_flame.png', true),
     loadTex('./assets/textures/vfx_flash.png', true),
     loadTex('./assets/textures/vfx_crater.png', true),
   ]);
@@ -761,34 +751,46 @@ async function init() {
     loadGLB('./assets/models/oak_tree.glb'),loadGLB('./demo/assets/ph_shrub_02.glb'),
     loadGLB('./demo/assets/v4_rock_lod.glb'),loadTex('./assets/textures/vfx_grass_card.png',true)
   ]);
-  ambientSmoke=makeHorizonSmoke(vfxScene,vfxSmoke,qualityKey,seed);
+  const battleTex=makeBattleEffectTextures(seed);
+  ambientSmoke=makeHorizonSmoke(vfxScene,battleTex.smoke,qualityKey,seed);
   visualStats.distantSmokePuffs=ambientSmoke.count;
+  visualStats.distantSmokeColumns=ambientSmoke.columns;
   visualStats.skyWidth=scene.background.image.width;
-  vfx=new CombatVFX({smoke:vfxSmoke,fire:vfxFire,flash:vfxFlash,crater:vfxCrater});
+  vfx=new CombatVFX({smoke:battleTex.smoke,fire:battleTex.flame,flash:vfxFlash,crater:vfxCrater,cannonFlash:battleTex.flash});
   const material=(map,normalMap,arm,color,roughness=.92,normalScale=.50)=>new THREE.MeshStandardMaterial({map,normalMap,roughnessMap:arm,aoMap:arm,color,roughness,metalness:0,normalScale:new THREE.Vector2(normalScale,normalScale),envMapIntensity:.35});
   const weatheredStoneMat=material(stoneD,stoneN,stoneA,0xbfb8a3,.95,.50);
   const weatheredWoodMat=material(barkD,barkN,null,0x897560,.96,.32);
   const plain=(color,roughness=.9,metalness=0)=>new THREE.MeshStandardMaterial({color,roughness,metalness,envMapIntensity:.30});
   const villageMaterials={
     cream:material(beigeD,beigeN,beigeA,0xd3c5a9,.97,.48),
-    ochre:material(beigeD,beigeN,beigeA,0xb7a078,.97,.48),
+    ochre:material(beigeD,beigeN,beigeA,0xc0bba7,.97,.48),
+    ruinPlaster:material(beigeD,beigeN,beigeA,0xb7a078,.97,.48),
+    quoin:material(beigeD,beigeN,beigeA,0xc6c0a9,.96,.36),
+    dormer:material(beigeD,beigeN,beigeA,0xd1c9b3,.96,.42),
+    sash:plain(0xbcb8a1,.87),
+    'shutter-blue':plain(0x637b83,.96),
+    'shutter-green':plain(0x77836b,.96),
+    'shutter-wood':plain(0x75634d,.96),
     brick:material(brickD,brickN,brickA,0xc6b09b,.93,.58),
     stone:weatheredStoneMat,
     clay:material(clayD,clayN,clayA,0x9ca6ad,.94,.38),
-    slate:material(slateD,slateN,slateA,0xaab2b8,.92,.50),
+    slate:material(slateD,slateN,slateA,0x8c99a3,.92,.50),
     floor:material(beigeD,stoneN,beigeA,0x746657,.99,.29),wood:weatheredWoodMat,
     metal:material(metalD,metalN,null,0xa8a69e,.76,.35),
     door:plain(0x57534a,.88),trim:plain(0x9a9682),frame:plain(0x55584c),
     shutter:plain(0x7d8b7b,.9),dark:plain(0x282821,.99),
     glass:plain(0x49575b,.23,.14)
   };
-  for(const key of ["cream","ochre"])weatherArchitecture(villageMaterials[key],{plaster:true});
+  const palette={cream:[.48,.45,.36,.78],ochre:[.39,.40,.34,.78],ruinPlaster:[.28,.19,.12,.48],quoin:[.49,.46,.36,.78],dormer:[.43,.42,.34,.82]};
+  for(const [key,plasterTint] of Object.entries(palette))weatherArchitecture(villageMaterials[key],{plaster:true,plasterTint});
+  for(const key of ['shutter-blue','shutter-green','shutter-wood','sash'])weatherArchitecture(villageMaterials[key]);
   for(const key of ["stone","brick"])weatherArchitecture(villageMaterials[key]);
   weatherArchitecture(villageMaterials.floor,{interior:true});
   for(const key of ["clay","slate"])weatherArchitecture(villageMaterials[key],{roof:true});
   const buildings=buildVillage(scene,villageMaterials);
   villageRoots=buildings;villageMats=villageMaterials;
   visualStats.buildings=buildings.length;visualStats.ruinedBuildings=buildings.filter(b=>b.userData.ruined).length;
+  refreshArchitectureStats();
   buildRoadCurbsAndPavements(material(paveD,paveN,paveA,0xbfbeb6,.98,.44));
   Object.assign(visualStats,buildMeadow(scene,grassCardTex,qualityKey,seed));
   const groundOccluders=[];
@@ -1051,6 +1053,8 @@ async function init() {
   burningLight = new THREE.PointLight(0xff8c2b, 4.8, 12, 1.5);
   burningLight.position.set(burningPos.x, burningPos.y + 1.4, burningPos.z);
   scene.add(burningLight);
+  ruinFire=makeRuinFire(vfxScene,battleTex,qualityKey,burningPos,seed);
+  visualStats.ruinSmokePuffs=ruinFire.smokeCount;visualStats.ruinFlameSprites=ruinFire.flameCount;
 
   // --------------------------------------------------------------------------
   // F. Original woodland: accurate trunk/branch dimensions, dense leaf cards.
@@ -1092,11 +1096,6 @@ async function init() {
     model.position.sub(new THREE.Vector3(center.x,box.min.y,center.z));wrap.scale.setScalar(sc);wrap.position.set(x,terrainHeight(x,z)-.025,z);wrap.rotation.y=x*.7;enableShadows(wrap,false,true,.4);scene.add(wrap);
   });
   recalculateSceneTriangles();
-  // Persistent smoke already rising from damaged facade when the scene opens.
-  for(let i=0;i<9;i++){
-    const p=new THREE.Vector3(9.4+i*.44+(random()-.5)*.4,1.1+i*.66,-6.5-i*.10);
-    vfx.spawnSprite(vfxSmoke,p,new THREE.Vector3(.82,.66,-.28),1.0+i*.26,4.2+i*.20,6.5+random()*3,0x78736a,.35,false,.99,.14,0);
-  }
   vfx.spawnExplosion(new THREE.Vector3(8.0,getTerrainHeight(8,-5.2),-5.2),.72,true);
   updateStatsLabel();
   setProgress(100, 'Ready');
@@ -1126,6 +1125,7 @@ function triggerVillageDamage(){
   const x=building.position.x,z=building.position.z+2.7;
   vfx.spawnExplosion(new THREE.Vector3(x,terrainHeight(x,z),z),1.0,true);
   visualStats.ruinedBuildings=villageRoots.filter(r=>r.userData.ruined).length;
+  refreshArchitectureStats();
   recalculateSceneTriangles();renderer.shadowMap.needsUpdate=true;updateStatsLabel();
   document.getElementById('btn-damage').disabled=true;
   return true;
@@ -1263,6 +1263,7 @@ function applyRifleGripPose(u, t) {
 function advanceDemo(dt) {
   elapsed += dt;
   ambientSmoke?.update(elapsed);
+  ruinFire?.update(elapsed);
   if (ready) {
     for (const m of mixers) m.update(dt);
 
@@ -1302,7 +1303,6 @@ function advanceDemo(dt) {
 
     // Flickering fire light & billowing sunlit dusty smoke
     if (burningLight) burningLight.intensity = 4.5 + Math.sin(elapsed * 19) * 1.2 + Math.cos(elapsed * 31) * .8;
-    vfx.spawnAmbientFireAndSmoke(burningPos, dt);
     vfx.spawnDriftingDustHaze(new THREE.Vector3(3.5, 0.8, -3.5), dt);
 
     nextCannon -= dt;
@@ -1399,7 +1399,7 @@ window.__DEMO__ = {
       particles: vfx?.particles.length ?? 0, particleLimit: quality.particleLimit,
       debris:vfx?.debris.length??0,debrisLimit:vfx?.debrisLimit??0,
       pooledLights: quality.lights, handAttached: squadUnits.filter(u => u.handAttached).length,
-      textureCount: renderer.info.memory.textures, ...visualStats, muzzleLocal:abramsRig?.muzzleLocal.toArray(), poses:squadUnits.map(u=>u.cfg.pose||"moving") };
+      textureCount: renderer.info.memory.textures, ...visualStats, cannonFlashActive:vfx?.cannonFlash.activeCount??0, muzzleLocal:abramsRig?.muzzleLocal.toArray(), poses:squadUnits.map(u=>u.cfg.pose||"moving") };
   },
 };
 

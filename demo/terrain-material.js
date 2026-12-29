@@ -132,14 +132,23 @@ vec3 itColor=(itGrassCol*itGrass+itForestCol*itForest+itMudCol*itMud+itGravelCol
 // Parcel mask and row coordinates are supplied in real metres by layout.
 // Smooth row patterns at distance to avoid moire on mobile.
 float itParcel=clamp(vField.x+vField.y+vField.z,0.,1.)*(1.0-itCob);
-float itRowCoord=vField.w*(1.15+vField.z*.37)+.035*itNoise(itXZ*.7);
+float itRowWarp=(itNoise(itXZ*.24)-.5)*.48*(1.0-vField.z);
+float itRowCoord=vField.w*(1.15+vField.z*.37)+.035*itNoise(itXZ*.7)+itRowWarp;
 float itRowAA=1.0-smoothstep(.18,.58,fwidth(itRowCoord));
 float itRow=(.5+.5*cos(itRowCoord*6.283185)) * itRowAA+.5*(1.0-itRowAA);
-vec3 itPlowed=(itMudCol*.80+vec3(.016,.009,.005))*(.62+itRow*.63);
-vec3 itStubble=mix(vec3(.100,.072,.032),vec3(.16,.133,.066),itRow)*(.72+itGrassGrain*2.1);
+float itSoilPatch=itNoise(itXZ*.21)*.58+itNoise(itXZ*1.13)*.29+itNoise(itXZ*4.2)*.13;
+float itHeadland=smoothstep(.20,.88,itParcel);
+float itFurrowStrength=itHeadland*mix(.28,.80,smoothstep(.24,.76,itSoilPatch));
+float itFurrow=mix(.5,itRow,itFurrowStrength);
+vec3 itPlowed=(itMudCol*.67+vec3(.015,.008,.004))*(.55+itSoilPatch*.72)*(.81+itFurrow*.34);
+vec3 itStubble=mix(vec3(.045,.029,.015),vec3(.113,.087,.043),itSoilPatch)*(.82+itFurrow*.36)*(.72+itGrassGrain*1.8);
 vec3 itCrop=mix(itPlowed,vec3(.047,.079,.022)*(.68+itGrassGrain*3.2),smoothstep(.31,.77,itRow));
+float itRutPhase=fract((vField.w+itRowWarp)*.125);
+float itWheelRut=max(1.0-smoothstep(.025,.058,abs(itRutPhase-.34)),1.0-smoothstep(.025,.058,abs(itRutPhase-.56)));
+itWheelRut*=itHeadland*(1.0-vField.z)*smoothstep(.26,.66,itNoise(itXZ*.12+vec2(12.,9.)))*(1.0-smoothstep(.05,.13,fwidth(itRutPhase)));
 vec3 itFieldCol=(itPlowed*vField.x+itStubble*vField.y+itCrop*vField.z)/max(.001,vField.x+vField.y+vField.z);
-itColor=mix(itColor,itFieldCol*itMacro,itParcel*.94);
+itFieldCol*=1.0-itWheelRut*.27;
+itColor=mix(itColor,itFieldCol*itMacro,smoothstep(.04,.94,itParcel)*.96);
 
 // Muddy tank track ruts pressed across verges & tracking dirt onto the asphalt
 float itRut=max(itRuts(itEW,itXZ.x)*(1.0-smoothstep(3.4,4.9,abs(itEW))),itRuts(itNS,itXZ.y)*(1.0-smoothstep(3.4,4.9,abs(itNS))))*(1.0-itCob)*0.6;
@@ -178,7 +187,7 @@ vec3 itViewX=mat3(viewMatrix)*vec3(1.0,0.0,0.0);
 vec3 itTangent=normalize(itViewX-normal*dot(normal,itViewX)+vec3(0.00001));
 vec3 itBitangent=normalize(cross(itTangent,normal));
 normal=normalize(normal+(itTangent*itDetail.x+itBitangent*itDetail.y)*itStrength);
-float itFurrowSlope=sin(itRowCoord*6.283185)*itRowAA*itParcel*.15*(1.0-smoothstep(18.,63.,length(vViewPosition)));
+float itFurrowSlope=sin(itRowCoord*6.283185)*itRowAA*itParcel*itFurrowStrength*.095*(1.0-smoothstep(18.,63.,length(vViewPosition)));
 normal=normalize(normal+itTangent*itFurrowSlope);
 `;
 const ROUGHNESS = `
@@ -204,7 +213,7 @@ function replaceOnce(source, needle, replacement, label) {
 
 export function attachTerrainMaterial(material, textures, profile) {
   const useArm = Boolean(profile.arm && textures.grassA && textures.forestA && textures.cobbleA && textures.mudA && textures.rockA);
-  material.customProgramCacheKey = () => `it-terrain-v42-${useArm ? 'arm' : 'lite'}`;
+  material.customProgramCacheKey = () => `it-terrain-v43-${useArm ? 'arm' : 'lite'}`;
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, {
       uGrassD: { value: textures.grassD }, uForestD: { value: textures.forestD },

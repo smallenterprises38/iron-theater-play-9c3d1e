@@ -2,14 +2,14 @@
 // Keep the layout separate so placement, terrain and tests agree.
 export const SLICE = Object.freeze({ half:75, visualHalf:145, roadHalf:3.25, villageRadius:26 });
 export const BUILDINGS = Object.freeze([
-  { id:'northwest-farm', x:-13.6,z:-10.8,w:9.5,d:7.7,h:5.2,rise:2.6, yaw:0.03, type:'house', finish:'cream', roof:'clay', door:true },
-  { id:'north-hall', x:-7.4,z:-18.5,w:6.0,d:7.5,h:5.6,rise:1.75,yaw:0.02,type:'workshop',finish:'brick',roof:'slate',door:true },
-  { id:'ruined-house', x:11.5,z:-10.0,w:8.2,d:7.6,h:5.45,rise:2.25,yaw:-0.07,type:'ruin',finish:'cream',roof:'clay',door:true },
-  { id:'east-cottage', x:23.0,z:-10.5,w:7.0,d:6.4,h:3.0,rise:2.15,yaw:-0.07,type:'house',finish:'stone',roof:'clay',door:true },
-  { id:'southwest-cottage',x:-14.8,z:11.3,w:8.6,d:7.1,h:3.1,rise:2.15,yaw:Math.PI-0.09,type:'house',finish:'stone',roof:'slate',door:true },
-  { id:'south-barn',x:-26,z:12.9,w:10.2,d:7.1,h:3.7,rise:2.1,yaw:Math.PI/2,type:'barn',finish:'brick',roof:'slate',door:true },
-  { id:'southeast-house',x:15.8,z:11.7,w:8.8,d:7.4,h:5.0,rise:2.2,yaw:Math.PI+0.07,type:'house',finish:'ochre',roof:'clay',door:true },
-  { id:'shed',x:25.7,z:13.9,w:5.4,d:4.7,h:2.7,rise:1.2,yaw:Math.PI/2,type:'barn',finish:'stone',roof:'slate',door:true },
+  { id:'northwest-farm', x:-13.6,z:-10.8,w:9.5,d:7.7,h:5.2,rise:2.6, yaw:0.03, type:'house', finish:'cream', roof:'clay', door:true,style:'lime-farm',dormers:2,porch:true,shutters:'blue' },
+  { id:'north-hall', x:-7.4,z:-18.5,w:6.0,d:7.5,h:5.6,rise:1.75,yaw:0.02,type:'workshop',finish:'brick',roof:'slate',door:true,style:'brick-workshop' },
+  { id:'ruined-house', x:11.5,z:-10.0,w:8.2,d:7.6,h:5.45,rise:2.25,yaw:-0.07,type:'ruin',finish:'cream',roof:'clay',door:true,style:'damaged-render' },
+  { id:'east-cottage', x:23.0,z:-10.5,w:7.0,d:6.4,h:3.0,rise:2.15,yaw:-0.07,type:'house',finish:'stone',roof:'clay',door:true,style:'fieldstone-cottage',shutters:'green' },
+  { id:'southwest-cottage',x:-14.8,z:11.3,w:8.6,d:7.1,h:3.1,rise:2.15,yaw:Math.PI-0.09,type:'house',finish:'stone',roof:'slate',door:true,style:'stone-longhouse',shutters:'wood' },
+  { id:'south-barn',x:-26,z:12.9,w:10.2,d:7.1,h:3.7,rise:2.1,yaw:Math.PI/2,type:'barn',finish:'brick',roof:'slate',door:true,style:'brick-barn' },
+  { id:'southeast-house',x:15.8,z:11.7,w:8.8,d:7.4,h:5.0,rise:1.75,yaw:Math.PI+0.07,type:'house',finish:'ochre',roof:'slate',door:true,style:'limestone-townhouse',dormers:1,porch:true,shutters:'green' },
+  { id:'shed',x:25.7,z:13.9,w:5.4,d:4.7,h:2.7,rise:1.2,yaw:Math.PI/2,type:'barn',finish:'stone',roof:'slate',door:true,style:'stone-shed' },
 ]);
 // Visual craters only. Road impacts stay clear of initial vehicles and squad.
 export const CRATERS=Object.freeze([[8.0,-5.2,1.65,0.43],[12.6,-2.5,1.35,0.33],[-10.4,2.9,1.2,0.26],[-13.0,-1.35,1.25,.25],[15.4,1.4,1.15,.24],[-1.60,-10.9,1.10,.25]]);
@@ -43,13 +43,17 @@ export function parcelSample(x,z){
   const road=roadDist(x,z);
   if(road<5.0)return {weight,kind,row,parcel};
   for(const p of PARCELS){
-    if(Math.abs(x-p.x)>p.hx+p.hz*.24+1||Math.abs(z-p.z)>p.hz+p.hx*.24+1)continue;
+    const margin=p.kind==='crop'?1:2.2;
+    if(Math.abs(x-p.x)>p.hx+p.hz*.24+margin||Math.abs(z-p.z)>p.hz+p.hx*.24+margin)continue;
     if(inBuilding(x,z,.65))continue;
     const c=Math.cos(p.yaw),s=Math.sin(p.yaw),dx=x-p.x,dz=z-p.z;
     const u=dx*c-dz*s,v=dx*s+dz*c;
-    const jitter=(noise(x*.36,z*.36)-.5)*.8;
-    const edge=Math.min(p.hx-Math.abs(u),p.hz-Math.abs(v))+jitter;
-    const w=smooth(-.32,1.0,edge)*smooth(5.0,6.1,road);
+    const crop=p.kind==='crop';
+    const jitter=(noise(x*.36,z*.36)-.5)*(crop?.8:2.1)+(noise(x*.12+19,z*.12-8)-.5)*(crop?0:1.4);
+    // Harvest/plow headlands taper at rounded corners, unlike cropped garden beds.
+    const edge=crop?Math.min(p.hx-Math.abs(u),p.hz-Math.abs(v))+jitter:
+      Math.min(p.hx,p.hz)*(1-Math.pow(Math.pow(Math.abs(u)/p.hx,5)+Math.pow(Math.abs(v)/p.hz,5),.2))+jitter;
+    const w=smooth(crop?-.32:-.90,crop?1.0:1.95,edge)*smooth(5.0,6.1,road);
     if(w>weight){weight=w;kind=p.kind;row=u;parcel=p.id;}
   }
   return {weight,kind,row,parcel};

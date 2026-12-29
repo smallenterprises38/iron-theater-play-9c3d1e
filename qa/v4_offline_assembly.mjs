@@ -75,4 +75,10 @@ if(!demo.triggerDestruction()||demo.triggerDestruction()||demo.getStats().ruined
 demo.triggerSalvo();demo.stepAndRender(.035);
 const after=demo.getStats();
 if(after.debris>after.debrisLimit||after.particles>after.particleLimit||after.buildings!==beforeDamage.buildings)throw new Error('V4 combat effects budget failed');
+if(beforeDamage.artRevision==='4.3'){
+  if(beforeDamage.architectureStyles!==8||beforeDamage.dormers!==3||beforeDamage.porches!==2||beforeDamage.distantSmokeColumns!==3||beforeDamage.ruinSmokePuffs!==({desktop:12,balanced:9,mobile:6}[quality])||after.cannonFlashActive<1)throw new Error('V4.3 presentation stats failed '+JSON.stringify(after));
+  demo.stepAndRender(.27);
+  if(demo.getStats().cannonFlashActive!==0)throw new Error('V4.3 cannon flash did not expire');
+  console.log('V4.3 architectural, atmosphere and flash lifecycle: PASS (assembly only).');
+}
 console.log('Damage geometry swap and salvo limits: PASS (assembly only).');
