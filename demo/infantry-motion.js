@@ -21,30 +21,32 @@ export function resetInfantryPose(unit){
   for(const p of unit.restPose){p.bone.position.copy(p.pos);p.bone.quaternion.copy(p.q);p.bone.scale.copy(p.scale);}
   unit.model.position.copy(unit.modelBase.position);unit.model.quaternion.copy(unit.modelBase.quaternion);
 }
-export function applyInfantryStance(unit,state,time){
+export function applyInfantryStance(unit,state,time,amount=null){
   resetInfantryPose(unit);
   const b=unit.bones, h=b.Hips;if(!h)return;
   const breath=Math.sin(time*2.15+unit.phase);
-  if(state==='prone'){
+  const weight=amount??(state==='prone'||state==='kneel'?1:0);
+  if(state==='prone'&&weight>.01){
     // Whole rig horizontal; keeping its original silhouette and proportion.
-    unit.model.rotateX(1.40);
-    unit.model.position.y+=.13;
-    unit.model.position.z-=.78;
-    if(b.Head)b.Head.rotateX(-.68);
+    unit.model.rotateX(1.40*weight);
+    unit.model.position.y+=.13*weight;
+    unit.model.position.z-=.78*weight;
+    if(b.Head)b.Head.rotateX(-.68*weight+.025*breath);
     unit.root.updateMatrixWorld(true);
     return;
   }
-  const kneel=state==='kneel',lean=state==='lean';
-  h.position.y-=(kneel?47:lean?12:9)+breath*.58;
+  const kneel=state==='kneel'||weight>.01,lean=state==='lean';
+  const w=kneel?weight:0;
+  const scale=h.parent.getWorldScale(new THREE.Vector3()).y||.01;
+  h.position.y-=(mix(lean?.12:.09,.47,w)+breath*.006)/scale;
   if(lean){
-    h.position.x+=6.5;
-    b.Spine?.rotateZ(-.13);
+    h.position.x+=.065/scale*(1-w);
+    b.Spine?.rotateZ(-.13*(1-w));
     b.Spine?.rotateX(.10);
   } else if(kneel)b.Spine?.rotateX(.06);
   unit.root.updateMatrixWorld(true);
-  for(const [side,x,z,y,pz,py] of kneel?[
-    ['Left',.17,.40,.13,.78,.26],['Right',-.17,-.38,.13,.03,.13]
-  ]:[['Left',.16,.19,.13,.80,.42],['Right',-.20,-.23,.13,.72,.44]]){
+  const stanceTargets=[['Left',mix(.16,.17,w),mix(.19,.40,w),.13,mix(.80,.78,w),mix(.42,.26,w)],['Right',mix(-.20,-.17,w),mix(-.23,-.38,w),.13,mix(.72,.03,w),mix(.44,.13,w)]];
+  for(const [side,x,z,y,pz,py] of stanceTargets){
     const upper=b[side+'UpLeg'],lower=b[side+'Leg'],foot=b[side+'Foot'];if(!upper||!lower||!foot)continue;
     const fq=foot.getWorldQuaternion(new THREE.Quaternion());
     solveLimb(upper,lower,foot,unit.root.localToWorld(new THREE.Vector3(x,y,z)),unit.root.localToWorld(new THREE.Vector3(x*1.35,py,pz)));
@@ -68,4 +70,39 @@ export function addInfantryGear(unit){
     part(new THREE.CapsuleGeometry(.072,.10,3,7),fabric,.22,-.16,-.02);
   }
   unit.root.add(g);unit.root.updateMatrixWorld(true);bone.attach(g);return g.children.length;
+}
+
+// Presentation-only choreography. Bone aliases support standard Mixamo
+// naming and the current model without renaming or altering its GLB.
+export const MIXAMO_BONES=Object.freeze(['Hips','Spine','Spine1','Spine2','Neck','Head','LeftShoulder','LeftArm','LeftForeArm','LeftHand','RightShoulder','RightArm','RightForeArm','RightHand','LeftUpLeg','LeftLeg','LeftFoot','LeftToeBase','RightUpLeg','RightLeg','RightFoot','RightToeBase']);
+export function resolveInfantryBones(model){
+  const found={};model.traverse(o=>{
+    if(!o.isBone)return;
+    const k=o.name.toLowerCase().replace(/^mixamorig[:_]?/,'').replace(/[^a-z0-9]/g,'').replace(/^spine0([12])$/,'spine$1');
+    const key=MIXAMO_BONES.find(n=>n.toLowerCase()===k);
+    if(key)found[key]=o;else found[o.name]=o;
+  });return found;
+}
+const localPaths=[[0,0],[.39,.38],[-.34,.32],[.36,.41]];
+export function sampleInfantryPerformance(cfg,time){
+  const index=Math.max(0,SQUAD_LAYOUT.indexOf(cfg));
+  if(cfg.pathA){
+    const p=sampleInfantryMotion(cfg,time),t=((time%10)+10)%10;
+    let action=p.state==='walk'?'walk':p.state==='rush'?'rush':t<.42?'aim':t<1.10?'fire':t<4.05?'fire':t<5.12?'reload':t<5.5?'aim':t<7.7?'cover':'aim';
+    const cover=action==='cover'?Math.sin(Math.PI*Math.min(1,(t-6.65)/1.05))*.85:0;
+    return {...p,action,cover:Math.max(0,cover),reload:action==='reload'?Math.sin(Math.PI*(t-4.05)/1.07):0};
+  }
+  const t=((time+index*1.67)%12+12)%12;
+  let action='aim',state=cfg.stance,travel=0,speed=0,cover=cfg.stance==='prone'?1:.45,reload=0;
+  if(t>=1.8&&t<3.6)action='fire';
+  else if(t>=3.6&&t<5.0){action='reload';reload=Math.sin(Math.PI*(t-3.6)/1.4);}
+  else if(t>=5.0&&t<6.2){action='cover';cover=mix(cover,1,smooth((t-5)/1.2));}
+  else if(t>=6.2&&t<7.3){action='cover';cover=1-smooth((t-6.2)/1.1);}
+  else if(t>=7.3&&t<8.05){action=state='rush';travel=smooth((t-7.3)/.75);speed=.85;cover=0;}
+  else if(t>=8.05&&t<9.0){action='cover';travel=1;cover=smooth((t-8.05)/.95);}
+  else if(t>=9.0&&t<9.65){action='aim';travel=1;cover=1-smooth((t-9)/.65);}
+  else if(t>=9.65&&t<10.65){action=state='walk';travel=1-smooth(t-9.65);speed=.58;cover=0;}
+  else if(t>=10.65)cover=mix(0,cfg.stance==='prone'?1:.45,smooth((t-10.65)/1.35));
+  const [dx,dz]=localPaths[index],moving=state==='rush'||state==='walk';
+  return {x:cfg.x+dx*travel,z:cfg.z+dz*travel,yaw:moving?Math.atan2(dx*(state==='walk'?-1:1),dz*(state==='walk'?-1:1)):cfg.yaw,state,action,cover,reload,speed};
 }

@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { makeFoliageAtlas } from './foliage-atlas.js';
 import { makeRandom } from './render-quality.js';
 import { SLICE, PARCELS, parcelSample, terrainHeight, roadDist, inBuilding, fieldMask, craterMask, hash } from './slice-layout.js';
 
-// A new woodland mesh, using the existing licensed oak card and bark textures.
+// Original foliage cutouts with existing licensed bark textures.
 // Trees have branches at metre scale; no 5x scaling a 2m shrub.
 // Open, tapered branches: remove hidden end-caps to spend the triangle budget
 // on curved silhouettes and fuller canopies instead of repetitive cylinders.
@@ -33,22 +34,22 @@ function trunkSweep(points,radii,phase){
   geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
   geo.setIndex(indices);geo.computeVertexNormals();return geo;
 }
-function canopyCards(clusters,cards,rnd,{sizeMin=.58,sizeRange=.62}={}){
+function canopyCards(clusters,cards,rnd,{sizeMin=.58,sizeRange=.62,form=0}={}){
   const positions=[],normals=[],uv=[],indices=[],colors=[];
   for(const [center,radius,vertical=1] of clusters){
     for(let i=0;i<cards;i++){
       const angle=rnd()*Math.PI*2, u=rnd()*2-1,r=Math.cbrt(rnd())*radius;
       const p=center.clone().add(new THREE.Vector3(Math.cos(angle)*Math.sqrt(1-u*u)*r,u*r*.70*vertical,Math.sin(angle)*Math.sqrt(1-u*u)*r));
       const size=sizeMin+rnd()*sizeRange;
-      const yaw=rnd()*Math.PI*2, tilt=(rnd()-.5)*1.5;
+      const yaw=rnd()*Math.PI*2, tilt=(form===2?1.12:.72)+(rnd()-.5)*1.65;
       const q=new THREE.Quaternion().setFromEuler(new THREE.Euler(tilt,yaw,(rnd()-.5)*1.2));
-      const base=positions.length/3, n=new THREE.Vector3(p.x*.28,.68,p.z*.28).normalize();
+      const base=positions.length/3, n=new THREE.Vector3((p.x-center.x)*.14,.94,(p.z-center.z)*.14).normalize();
       // Inner foliage stays darker; high tips have a subtly different green.
-      const shade=.72+.28*rnd();
+      const shade=.63+.20*rnd()+Math.min(.24,p.y*.029);
       for(const [x,y,t,s] of [[-.5,-.5,0,0],[.5,-.5,1,0],[.5,.5,1,1],[-.5,.5,0,1]]){
         const off=new THREE.Vector3(x*size,y*size*1.14,0).applyQuaternion(q).add(p);
         positions.push(...off.toArray());normals.push(...n.toArray());uv.push(t,s);
-        colors.push(shade,shade*(.94+.08*rnd()),shade*.87);
+        colors.push(shade,shade*(.95+.08*rnd()),shade*.96);
       }
       indices.push(base,base+1,base+2,base,base+2,base+3);
     }
@@ -69,7 +70,18 @@ function prototype(seed,quality,leafMat,barkMat,form=0){
     const a=phase+k*Math.PI*2/5, r=.58+rnd()*.35;
     stalks.push(branch(new THREE.Vector3(Math.cos(a)*r,-.08,Math.sin(a)*r),new THREE.Vector3(0,.52,0),.035,.13,5));
   }
-  for(let i=0;i<10;i++){
+  if(form===2){
+    // Layered fir whorls with gaps between the drooping branches.
+    for(let tier=0;tier<8;tier++){
+      const t=.24+tier*.093, start=center(t),radius=2.65*(1-tier/9);
+      for(let j=0;j<5;j++){
+        const a=phase+tier*.8+j*Math.PI*2/5, end=start.clone().add(new THREE.Vector3(Math.cos(a)*radius,-.27+radius*.12,Math.sin(a)*radius));
+        stalks.push(branch(start,end,.075*(1-tier*.095),.012,5));
+        clusters.push([start.clone().lerp(end,.66),radius*.35,.48],[end,radius*.32,.42]);
+      }
+    }
+    clusters.push([center(.94),.40,1.2]);
+  }else for(let i=0;i<10;i++){
     const angle=i*2.399+rnd()*.52, t=(form===1?.19:.28)+i*(form===1?.070:.056), start=center(t);
     const rad=(form===2?(3.0-i*.25):(2.65-i*.10))*spread*(.83+rnd()*.47);
     const mid=start.clone().add(new THREE.Vector3(Math.cos(angle)*rad*.54,.64+rnd()*.56,Math.sin(angle)*rad*.54));
@@ -85,8 +97,8 @@ function prototype(seed,quality,leafMat,barkMat,form=0){
     if(i%2===0)clusters.push([mid.clone().lerp(end,.52).add(new THREE.Vector3(0,.36,0)),form===1?.61:form===2?.66:1.12,form===2?.77:1.14]);
   }
   clusters.push([center(.94),form===1?.63:form===2?.42:1.37,1.24],[center(.82).add(new THREE.Vector3(-.25,.25,.20)),form===1?.73:form===2?.62:1.36,1.08]);
-  const cards=quality==='desktop'?24:quality==='balanced'?18:11;
-  const leaves=canopyCards(clusters,cards,rnd,{sizeMin:form===2?.40:form===1?.45:.58,sizeRange:form===2?.47:.67});
+  const cards=form===2?(quality==='desktop'?10:quality==='balanced'?7:5):(quality==='desktop'?26:quality==='balanced'?19:12);
+  const leaves=canopyCards(clusters,cards,rnd,{sizeMin:form===2?.68:form===1?.66:.90,sizeRange:form===2?.64:.80,form});
   const trunk=mergeGeometries(stalks);stalks.forEach(g=>g.dispose());
   return {trunk,leaves,leafMat,barkMat,h};
 }
@@ -100,11 +112,13 @@ function batch(scene,geometry,mat,items,castShadow){
   m.castShadow=castShadow;m.receiveShadow=true;m.computeBoundingSphere();scene.add(m);return m;
 }
 export function buildWoodland(scene,{oak,barkD,barkN,qualityKey,seed=2026,onGroundContact=()=>{}}){
-  let map=null;oak.traverse(o=>{if(o.isMesh&&/foliage/i.test(o.name))map=o.material.map;});
-  if(!map)throw new Error('oak leaf atlas missing');
   const barkMat=new THREE.MeshStandardMaterial({map:barkD,normalMap:barkN,color:0xc2b7a3,normalScale:new THREE.Vector2(.68,.68),roughness:.96,metalness:0,envMapIntensity:.22});
-  const leafMat=new THREE.MeshStandardMaterial({map,alphaTest:.37,alphaToCoverage:true,side:THREE.DoubleSide,roughness:.96,metalness:0,vertexColors:true,color:0xe1e7c4,emissive:0x30471f,emissiveIntensity:.11,envMapIntensity:.2});
-  const proto=[prototype(seed+41,qualityKey,leafMat,barkMat,0),prototype(seed+45,qualityKey,leafMat,barkMat,1),prototype(seed+48,qualityKey,leafMat,barkMat,2)];
+  const mats=Array.from({length:4},(_,i)=>{
+    const mat=new THREE.MeshStandardMaterial({map:makeFoliageAtlas(i,seed),alphaTest:i===2?.24:.32,alphaToCoverage:true,side:THREE.DoubleSide,roughness:.91,vertexColors:true,color:0xffffff,emissive:0x70834a,emissiveIntensity:.13,envMapIntensity:.35});
+    mat.onBeforeCompile=shader=>{shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_begin>','#include <normal_fragment_begin>\nif (!gl_FrontFacing) normal = -normal;');};
+    mat.customProgramCacheKey=()=> 'it-v46-foliage-normal';return mat;
+  });
+  const leafMat=mats[0],proto=mats.map((mat,i)=>prototype(seed+41+i*7,qualityKey,mat,barkMat,i===3?0:i));
   const rng=makeRandom(seed+8), buckets=proto.map(()=>[[],[]]);
   const anchors=[[-21,-8,8.5],[21,-16,9.3],[-13,-22,8.6],[15,21,8.0],[-21,20,8.6],[-29,3.8,8.9],[30,9,8.4]];
   // Two irregular tree belts leave agricultural fields and road sight-lines open.
@@ -123,7 +137,7 @@ export function buildWoodland(scene,{oak,barkD,barkN,qualityKey,seed=2026,onGrou
   let triangles=0;const species={broadleaf:0,poplar:0,conifer:0,hedgerow:0};
   p.forEach(([x,z,h],i)=>{
     const k=i<7?[0,1,0,2,0,0,1][i]:[0,0,1,0,2,0,1,2][i%8], pr=proto[k];
-    const scrub=k===0&&i>7&&i%5===0, scale=h/pr.h;
+    const scrub=k===0&&i>7&&i%5===0, variant=scrub?3:k, actual=proto[variant], scale=h/actual.h;
     species[scrub?'hedgerow':['broadleaf','poplar','conifer'][k]]++;
     const heightScale=scrub?.58:k===1?1.32:1;
     dummy.position.set(x,terrainHeight(x,z)-.06,z);dummy.rotation.set(0,rng()*Math.PI*2,0);
@@ -131,30 +145,42 @@ export function buildWoodland(scene,{oak,barkD,barkN,qualityKey,seed=2026,onGrou
     // Nearby crowns cast shadows, far belt avoids repeated shadow rendering.
     const near=Math.hypot(x,z)<42&&qualityKey!=='mobile';
     onGroundContact(x,z,h*.32,.28);
-    buckets[k][near?0:1].push({matrix:dummy.matrix.clone(),color:new THREE.Color(k===2?0x9cae91:k===1?0xe0dfbd:[0xd0dfa9,0xc0cfa2,0xe5e2c0,0xb0c191][i%4])});
-    triangles+=(pr.trunk.index.count+pr.leaves.index.count)/3;
+    buckets[variant][near?0:1].push({matrix:dummy.matrix.clone(),color:new THREE.Color(k===2?0xd4e3dc:k===1?0xf0f0d7:[0xf0eed8,0xe1e7ca,0xfff6df,0xdbe6d1][i%4])});
+    triangles+=(actual.trunk.index.count+actual.leaves.index.count)/3;
   });
   proto.forEach((pr,i)=>buckets[i].forEach((items,far)=>{
     batch(scene,pr.trunk,barkMat,items.map(x=>({matrix:x.matrix})),far===0);
-    batch(scene,pr.leaves,leafMat,items,far===0);
+    batch(scene,pr.leaves,pr.leafMat,items,far===0);
   }));
-  const farProto=prototype(seed+57,'mobile',leafMat,barkMat),farItems=[];
+  const farProtos=mats.slice(0,3).map((mat,k)=>prototype(seed+57+k*7,'mobile',mat,barkMat,k)),farBuckets=[[],[],[]];
   const farCount=qualityKey==='mobile'?13:qualityKey==='balanced'?18:23;
   for(let i=0,attempt=0;i<farCount&&attempt<500;attempt++){
     const angle=rng()*Math.PI*2,rad=74+rng()*38,x=Math.cos(angle)*rad,z=Math.sin(angle)*rad;
     if(roadDist(x,z)<8)continue;
-    const sc=(8+rng()*4)/farProto.h;dummy.position.set(x,terrainHeight(x,z)-.06,z);dummy.rotation.set(0,rng()*Math.PI*2,0);
-    dummy.scale.set(sc,sc,sc);dummy.updateMatrix();onGroundContact(x,z,farProto.h*sc*.30,.20);farItems.push({matrix:dummy.matrix.clone(),color:new THREE.Color(0xc9d3ae)});i++;
+    const k=i%5===1?1:i%5===3?2:0,pr=farProtos[k];
+    const sc=(8+rng()*4)/pr.h;dummy.position.set(x,terrainHeight(x,z)-.06,z);dummy.rotation.set(0,rng()*Math.PI*2,0);
+    dummy.scale.set(sc,sc*(k===1?1.27:1),sc);dummy.updateMatrix();onGroundContact(x,z,pr.h*sc*.30,.20);farBuckets[k].push({matrix:dummy.matrix.clone(),color:new THREE.Color([0xe3e9d2,0xf2f1e0,0xd4e3df][k])});i++;
   }
-  batch(scene,farProto.trunk,barkMat,farItems.map(x=>({matrix:x.matrix})),false);
-  batch(scene,farProto.leaves,leafMat,farItems,false);
-  triangles+=farItems.length*(farProto.trunk.index.count+farProto.leaves.index.count)/3;
+  farProtos.forEach((pr,k)=>{
+    const items=farBuckets[k];
+    batch(scene,pr.trunk,barkMat,items.map(x=>({matrix:x.matrix})),false);
+    batch(scene,pr.leaves,pr.leafMat,items,false);
+    triangles+=items.length*(pr.trunk.index.count+pr.leaves.index.count)/3;
+  });
+  const farItems=farBuckets.flat();
   // Sparse near groves open onto layered, low-cost tree belts at the horizon.
-  const horizonRng=makeRandom(seed+414), horizon=[];
+  const horizonRng=makeRandom(seed+414), horizon=[], horizonB=[[],[],[]];
   const horizonGeo=canopyCards([
     [new THREE.Vector3(0,5.6,0),2.1,1.3],[new THREE.Vector3(-1.3,4.7,.3),1.6,1.1],
     [new THREE.Vector3(1.1,4.5,-.4),1.5,1.0],[new THREE.Vector3(.2,6.6,.1),1.4,1.2]
   ],qualityKey==='mobile'?9:15,horizonRng,{sizeMin:1.35,sizeRange:1.10});
+  const poplarHorizon=canopyCards([
+    [new THREE.Vector3(0,5.1,0),.9,1.4],[new THREE.Vector3(.2,6.6,0),.83,1.6],
+    [new THREE.Vector3(-.2,7.8,0),.60,1.5],[new THREE.Vector3(.12,8.7,0),.43,1.1]
+  ],qualityKey==='mobile'?9:15,makeRandom(seed+451),{sizeMin:1.04,sizeRange:.67,form:1});
+  const firHorizon=canopyCards(Array.from({length:6},(_,i)=>[new THREE.Vector3(0,2.7+i*.99,0),2.1-i*.29,.44]),
+    qualityKey==='mobile'?6:10,makeRandom(seed+453),{sizeMin:1.36,sizeRange:.82,form:2});
+  const horizonGeos=[horizonGeo,poplarHorizon,firHorizon];
   const horizonTrunk=new THREE.CylinderGeometry(.13,.35,5.1,5,1,true).translate(0,2.4,0);
   const target=qualityKey==='mobile'?65:qualityKey==='balanced'?100:145;
   for(let attempt=0;attempt<target*12&&horizon.length<target;attempt++){
@@ -163,11 +189,12 @@ export function buildWoodland(scene,{oak,barkD,barkN,qualityKey,seed=2026,onGrou
     if(roadDist(x,z)<8||Math.sin(theta*7+rad*.08)<-.65)continue;
     const sc=.7+horizonRng()*.95;
     dummy.position.set(x,terrainHeight(x,z)-.1,z);dummy.rotation.set(0,horizonRng()*Math.PI*2,0);
-    const slender=attempt%4===0;dummy.scale.set(sc*(slender?.56:.74+horizonRng()*.45),sc*(slender?1.55:1),sc*(slender?.62:1));dummy.updateMatrix();
-    horizon.push({matrix:dummy.matrix.clone(),color:new THREE.Color([0xa3b59b,0xb7c2a8,0xb0bba0][attempt%3])});
+    const k=attempt%5===1?1:attempt%5===3?2:0;dummy.scale.set(sc*(.74+horizonRng()*.45),sc,sc);dummy.updateMatrix();
+    const item={matrix:dummy.matrix.clone(),color:new THREE.Color([0xc3d1ba,0xe3e8c9,0xc0d4c9][k])};
+    horizon.push(item);horizonB[k].push(item);
   }
   batch(scene,horizonTrunk,barkMat,horizon.map(x=>({matrix:x.matrix})),false);
-  batch(scene,horizonGeo,leafMat,horizon,false);
+  horizonGeos.forEach((geo,k)=>batch(scene,geo,mats[k],horizonB[k],false));
   const hedgeGeo=canopyCards([
     [new THREE.Vector3(-.48,.66,0),.61,.80],
     [new THREE.Vector3(.05,.81,.04),.70,.95],
@@ -184,12 +211,12 @@ export function buildWoodland(scene,{oak,barkD,barkN,qualityKey,seed=2026,onGrou
       if(inBuilding(x,z,.9)||roadDist(x,z)<5.4)continue;
       dummy.position.set(x,terrainHeight(x,z)-.06,z);dummy.rotation.set(0,-Math.atan2(bz-az,bx-ax)+(rng()-.5)*.3,0);
       dummy.scale.set(.9+rng()*.33,.78+rng()*.55,.72+rng()*.38);dummy.updateMatrix();
-      hedges.push({matrix:dummy.matrix.clone(),color:new THREE.Color([0xd7e0b6,0xcbd8a7,0xdce1be][k%3])});
+      hedges.push({matrix:dummy.matrix.clone(),color:new THREE.Color([0xf0f0d9,0xe2ead0,0xfff5e1][k%3])});
       onGroundContact(x,z,1.05,.26);
     }
   }
-  batch(scene,hedgeGeo,leafMat,hedges,qualityKey==='desktop');
-  return {treeSpecies:species,horizonTreeCount:horizon.length,horizonTreeTriangles:horizon.length*(horizonGeo.index.count+horizonTrunk.index.count)/3,treeCount:p.length+farItems.length,nearTreeCount:p.length,backgroundTreeCount:farItems.length,treeTriangles:triangles,hedgeCount:hedges.length,hedgeTriangles:hedgeGeo.index.count/3*hedges.length};
+  batch(scene,hedgeGeo,mats[3],hedges,qualityKey==='desktop');
+  return {foliageAtlases:mats.length,treeSpecies:species,horizonTreeCount:horizon.length,horizonTreeTriangles:horizonB.reduce((sum,items,k)=>sum+items.length*(horizonGeos[k].index.count+horizonTrunk.index.count)/3,0),treeCount:p.length+farItems.length,nearTreeCount:p.length,backgroundTreeCount:farItems.length,treeTriangles:triangles,hedgeCount:hedges.length,hedgeTriangles:hedgeGeo.index.count/3*hedges.length};
 }
 // Real blade silhouettes instead of black cross-card clumps. Small curved
 // vertex-coloured blades; one reusable low-triangle geometry per profile.
@@ -231,8 +258,8 @@ export function buildMeadow(scene,texture,qualityKey,seed=2026){
     for(let u=Math.ceil(-p.hx/.66)*.66;u<p.hx;u+=.66)
       for(let v=-p.hz+.45;v<p.hz;v+=spacing){
         const x=p.x+u*c+v*s+(rng()-.5)*.13,z=p.z-u*s+v*c+(rng()-.5)*.13;
-        const f=parcelSample(x,z);if(f.parcel!==p.id||f.weight<.75)continue;
-        const sc=.78+rng()*.38;dummy.position.set(x,terrainHeight(x,z)-.02,z);
+        const f=parcelSample(x,z);if(f.parcel!==p.id||f.weight<.28||rng()>Math.pow(f.weight,1.4))continue;
+        const sc=(.78+rng()*.38)*(.38+.62*f.weight);dummy.position.set(x,terrainHeight(x,z)-.02,z);
         dummy.rotation.set(0,rng()*Math.PI*2,0);dummy.scale.set(sc,sc*1.4,sc);dummy.updateMatrix();
         crops.push({matrix:dummy.matrix.clone(),color:new THREE.Color(0xd0dcb0)});
       }

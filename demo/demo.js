@@ -14,7 +14,7 @@ import { SLICE, BUILDINGS, terrainHeight, roadEW, roadNS, roadDist, layerWeights
 import { buildVillage, weatherArchitecture, damageVillageBuilding, ruinEffectAnchors } from './village-buildings.js';
 import { buildWoodland, buildMeadow } from './village-vegetation.js';
 import { calibrateVehicleMaterials, attachAbramsTurret, weaponMuzzle, captureRestPose, applyCoverPose } from './unit-presentation.js';
-import { SQUAD_LAYOUT, sampleInfantryMotion, resetInfantryPose, applyInfantryStance, addInfantryGear } from './infantry-motion.js';
+import { SQUAD_LAYOUT, sampleInfantryPerformance, resolveInfantryBones, resetInfantryPose, applyInfantryStance, addInfantryGear } from './infantry-motion.js';
 import { makeContactTexture, createContactShadow, projectContactShadow, addVehicleContacts } from './contact-shadow.js';
 
 import { makeBattleSky, makeHorizonSmoke } from './atmosphere.js';
@@ -280,7 +280,7 @@ async function buildTerrain() {
 
   const mat = attachTerrainMaterial(new THREE.MeshStandardMaterial({
     color: 0xffffff, roughness: 0.94, metalness: 0, envMapIntensity: 0.24,
-  }), { grassD, forestD, cobbleD, mudD, rockD, grassN, cobbleN, grassA, forestA, cobbleA, mudA, rockA }, quality);
+  }), { grassD, forestD, cobbleD, mudD, rockD, grassN, cobbleN, grassA, forestA, cobbleA, mudA, rockA, sky:scene.background }, quality);
 
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
@@ -446,28 +446,28 @@ class CombatVFX {
       // Directional, short-lived core at the articulated barrel tip.
       this.cannonFlash.trigger(pos,dir);
       // Forward muzzle smoke puff (warm dusty tan-grey)
-      for (let i = 0; i < detailCount(6); i++) {
-        const spread = new THREE.Vector3((random() - 0.5) * 2.2, random() * 0.9, (random() - 0.5) * 2.2);
-        this.spawnSprite(this.texSmoke, pos.clone().addScaledVector(dir, 1.15 + random() * .8),
-          dir.clone().multiplyScalar(3.0 + random() * 2.5).add(spread),
-          1.25, 4.1 + random() * 1.3, 2.2 + random() * 1.4, 0xb9afa0, 0.62, false, 0.96, 0.45, 2);
+      for (let i = 0; i < detailCount(4); i++) {
+        const spread = new THREE.Vector3((random() - 0.5) * .65, random() * .28, (random() - 0.5) * .65);
+        this.spawnSprite(this.texSmoke, pos.clone().addScaledVector(dir, .42 + random() * .45),
+          dir.clone().multiplyScalar(1.75 + random() * .85).add(spread),
+          0.78, 1.70 + random() * .55, .82 + random() * .55, 0xb9afa0, 0.47, false, 0.96, 0.45, 2);
       }
       // Ground dust shockwave kicked up under the cannon barrel
       const groundPos = pos.clone().addScaledVector(dir,1.35);
-      groundPos.y = getTerrainHeight(pos.x, pos.z) + 0.35;
-      const dustCount = detailCount(6);
+      groundPos.y = getTerrainHeight(groundPos.x, groundPos.z) + 0.35;
+      const dustCount = detailCount(3);
       for (let i = 0; i < dustCount; i++) {
         const a = (i / dustCount) * Math.PI * 2 + random() * 0.3;
-        const spd = 2.6 + random() * 2.0;
+        const spd = .85 + random() * .75;
         this.spawnSprite(this.texSmoke, groundPos.clone().add(new THREE.Vector3(Math.cos(a) * 0.7, 0.1, Math.sin(a) * 0.7)),
           new THREE.Vector3(Math.cos(a) * spd, 0.4 + random() * 0.5, Math.sin(a) * spd),
-          1.1, 4.0, 1.9 + random() * 1.1, 0xb8aa94, 0.34, false, 0.95, 0.28, 2);
+          .48, 1.35, .50 + random() * .35, 0xb8aa94, .22, false, 0.95, 0.28, 2);
       }
       this.pulseLight(pos.clone().addScaledVector(dir, 1.2), 0xffb858, 18, 26, 0.22);
     } else {
       // M4A1 / Coax crisp golden flash
       this.spawnSprite(this.texFlash, pos, dir.clone().multiplyScalar(0.8), 0.17, 0.33, 0.055, 0xfff1cb, 0.88, true, 0.9, 0);
-      this.spawnSprite(this.texSmoke, pos, new THREE.Vector3(0.3, 0.4, -0.2), 0.28, 1.0, 0.75, 0xc8bfb2, 0.22, false, 0.95, 0.35);
+      this.spawnSprite(this.texSmoke, pos, new THREE.Vector3(0.3, 0.4, -0.2), .11, .38, .32, 0xc8bfb2, .22, false, 0.95, 0.35);
     }
   }
 
@@ -517,20 +517,20 @@ class CombatVFX {
     }
     // Soft sunlit dusty warm-grey billowing smoke clouds (CoH3 style — NO harsh black dots!)
     const smokeTints = [0xbdb4a5, 0xa59c8e, 0xc9c0b0, 0x8f8679, 0x777067];
-    for (let i = 0; i < detailCount(10); i++) {
-      const off = new THREE.Vector3((random() - 0.5) * 2.2 * scale, 0.5 + random() * 1.5 * scale, (random() - 0.5) * 2.2 * scale);
+    for (let i = 0; i < detailCount(5); i++) {
+      const off = new THREE.Vector3((random() - 0.5) * .70 * scale, 0.28 + random() * .40 * scale, (random() - 0.5) * .70 * scale);
       const col = smokeTints[i % smokeTints.length];
       this.spawnSprite(this.texSmoke, pos.clone().add(off),
-        new THREE.Vector3(0.9 + (random() - 0.5) * 2.2, 1.1 + random() * 1.6, -0.4 + (random() - 0.5) * 2.0),
-        1.65 * scale, (5.0 + random() * 2.1) * scale, 5.5 + random() * 3.0, col, 0.58, false, 0.95, 0.38);
+        new THREE.Vector3(.25 + (random() - .5) * .8, .45 + random() * .45, -.12 + (random() - .5) * .7),
+        .72 * scale, (1.65 + random() * .48) * scale, .88 + random() * .55, col, .46, false, 0.95, 0.38);
     }
     // Ground dust blast ring
-    const blastDustCount = detailCount(6);
+    const blastDustCount = detailCount(3);
     for (let i = 0; i < blastDustCount; i++) {
       const a = (i / blastDustCount) * Math.PI * 2;
       this.spawnSprite(this.texSmoke, pos.clone().add(new THREE.Vector3(Math.cos(a) * 1.0, 0.35, Math.sin(a) * 1.0)),
-        new THREE.Vector3(Math.cos(a) * 3.8 * scale, 0.45, Math.sin(a) * 3.8 * scale),
-        1.6 * scale, 5.5 * scale, 2.8 + random() * 1.0, 0xb8ab96, 0.36, false, 0.90, 0.2);
+        new THREE.Vector3(Math.cos(a) * 1.15 * scale, 0.15, Math.sin(a) * 1.15 * scale),
+        .54 * scale, 1.25 * scale, .60 + random() * .28, 0xb8ab96, .24, false, 0.90, 0.2);
     }
     // Soft warm dust embers rising from blast (NO dark dodecahedron dots!)
     for (let i = 0; i < detailCount(4); i++) {
@@ -568,17 +568,6 @@ class CombatVFX {
     }
   }
 
-  // Continuous CoH3-style billowing sunlit dusty smoke & flickering fire at burning strongpoint
-  // Drifting sunlit battlefield haze clouds across the square (CoH3 atmosphere)
-  spawnDriftingDustHaze(pos, dt) {
-    if (random() < dt * 1.8) {
-      this.spawnSprite(this.texSmoke,
-        pos.clone().add(new THREE.Vector3((random() - 0.5) * 7.0, 0.7 + random() * 1.2, (random() - 0.5) * 6.0)),
-        new THREE.Vector3(1.25, 0.22 + random() * 0.25, -0.45),
-        3.5, 9.8, 6.5 + random() * 2.5, 0xc8bfb0, 0.24, false, 0.99, 0.08, 0);
-    }
-  }
-
   update(dt) {
     this.cannonFlash.update(dt);
     for (let i = this.particles.length - 1; i >= 0; i--) {
@@ -604,7 +593,7 @@ class CombatVFX {
       tr.traveled += step;
       if (tr.traveled >= tr.dist) {
         if (tr.isHeavy) this.spawnExplosion(tr.end, 1.05, true);
-        else this.spawnSprite(this.texSmoke, tr.end, new THREE.Vector3(0.4, 0.9, -0.2), 0.55, 1.9, 1.1, 0xbdb3a3, 0.42, false, 0.93, 0.35);
+        else this.spawnSprite(this.texSmoke, tr.end, new THREE.Vector3(0.4, 0.9, -0.2), .20, .58, .48, 0xbdb3a3, .26, false, 0.93, 0.35);
         this.removeTracer(i);
       }
     }
@@ -692,7 +681,7 @@ let burningLight = null;
 let contactTexture = null;
 let ready = false;
 let villageRoots=[],villageMats=null;
-const visualStats={artRevision:"4.5",detailWidth:SLICE.half*2,landscapeWidth:SLICE.visualHalf*2,buildings:0,ruinedBuildings:0,treeCount:0,treeTriangles:0,grassTufts:0,turretParts:0};
+const visualStats={artRevision:"4.6",detailWidth:SLICE.half*2,landscapeWidth:SLICE.visualHalf*2,buildings:0,ruinedBuildings:0,treeCount:0,treeTriangles:0,grassTufts:0,turretParts:0};
 function refreshArchitectureStats(){
   const metrics=villageRoots.map(r=>r.userData.architecture||{});
   for(const key of ['quoins','lintels','shutters','dormers','porches','doorPanels','openBurntBays','burntInteriorPieces'])visualStats[key]=metrics.reduce((sum,m)=>sum+(m[key]||0),0);
@@ -940,10 +929,7 @@ async function init() {
     // Capture the untouched bind/rest skeleton, not the first frame of a walk.
     unitRoot.updateMatrixWorld(true);
 
-    const bones = {};
-    model.traverse((o) => {
-      if (o.isBone) bones[o.name] = o;
-    });
+    const bones = resolveInfantryBones(model);
     const hand = bones.RightHand || null;
     if (hand) hand.add(m4);
     else unitRoot.add(m4);
@@ -958,7 +944,7 @@ async function init() {
       dirMove: 1,
     };
     visualStats.infantryGearParts=(visualStats.infantryGearParts??0)+addInfantryGear(unit);
-    unit.state=sc.stance??"watch";
+    unit.state=sc.stance??"watch";unit.action="aim";
     applyInfantryStance(unit,unit.state,0);
     applyRifleGripPose(unit, 0);
     squadUnits.push(unit);
@@ -1149,10 +1135,11 @@ function fireTankMainGun() {
   audio.playCannon();
 }
 
-function fireSquadBurst() {
+let squadShotIndex=0;
+function fireSquadBurst(force=false) {
   if (!vfx || squadUnits.length === 0) return;
-  const available=squadUnits.filter(u=>u.state!=="walk"&&u.state!=="rush");
-  const u = available[Math.floor(random() * available.length)];
+  const available=squadUnits.filter(u=>u.state!=="walk"&&u.state!=="rush"&&(force===true?u.action!=="reload":u.action==="fire"));
+  const u = available[squadShotIndex++%available.length];
   if(!u)return;
   u.recoil=1; u.shots=(u.shots??0)+1;
   const {origin,direction}=weaponMuzzle(u.weapon);
@@ -1245,16 +1232,19 @@ function applyRifleGripPose(u, t) {
 
   const aimYaw = yaw - 0.20 + Math.sin(t * 0.8 + u.phase) * 0.04;
   const moving=u.state==="walk"||u.state==="rush";
-  const aimPitch = moving?.36: .035-(u.recoil??0)*.05;
+  const reload=u.performance?.reload??0,cover=u.performance?.cover??0;
+  const lowReady=moving||u.action==="cover";
+  const aimPitch=(lowReady?.36: .035)+reload*.52-(u.recoil??0)*.105;
   _ikRiflePos.addScaledVector(_ikFwd,-.044*(u.recoil??0));
-  if(moving)_ikRiflePos.addScaledVector(_ikUp,-.08);
+  if(lowReady)_ikRiflePos.addScaledVector(_ikUp,-.10);
+  _ikRiflePos.addScaledVector(_ikUp,-reload*.14).addScaledVector(_ikRight,reload*.035);
   if(u.state==="prone")_ikRiflePos.addScaledVector(_ikUp,.015);
-  _ikRifleQuat.setFromEuler(new THREE.Euler(aimPitch, aimYaw, moving?.21:.045+(.07*Math.sin(u.phase)), 'YXZ'));
+  _ikRifleQuat.setFromEuler(new THREE.Euler(aimPitch, aimYaw, lowReady?.21:.045+(.07*Math.sin(u.phase))+reload*.46, 'YXZ'));
   _ikMatRifle.compose(_ikRiflePos, _ikRifleQuat, _ikRifleScale);
 
   // Exact world-space grip targets on the M4A1 (pistol grip + forward handguard)
   _ikRightGrip.set(0.0, -0.055, -0.03).applyMatrix4(_ikMatRifle);
-  _ikLeftGrip.set(-0.015, -0.025, 0.23).applyMatrix4(_ikMatRifle);
+  _ikLeftGrip.set(-0.015-reload*.12, -0.025-reload*.18, 0.23-reload*.21).applyMatrix4(_ikMatRifle);
 
   // Natural downward-outward elbow poles
   _ikRightPole.copy(_ikSpinePos).addScaledVector(_ikRight, 0.55).addScaledVector(_ikUp, -0.35).addScaledVector(_ikFwd, 0.05);
@@ -1294,7 +1284,7 @@ function advanceDemo(dt) {
 
     // Keyed visual performance: no changes to simulation or combat rules.
     for (const u of squadUnits) {
-      const pose=sampleInfantryMotion(u.cfg,elapsed);
+      const pose=sampleInfantryPerformance(u.cfg,elapsed);u.performance=pose;u.action=pose.action;
       const moving=pose.state==='walk'||pose.state==='rush';
       u.root.position.set(pose.x,getTerrainHeight(pose.x,pose.z),pose.z);
       const targetYaw=pose.yaw+(moving?0:Math.sin(elapsed*.75+u.phase)*.10);
@@ -1306,15 +1296,20 @@ function advanceDemo(dt) {
         if(key&&u.actions[key])u.actions[key].reset().play();
       }
       u.state=pose.state;u.recoil*=Math.exp(-dt*17);
-      if(key&&u.actions[key])u.actions[key].timeScale=Math.max(.12,pose.speed/(key==='run'?2.4:1.08));
-      else applyInfantryStance(u,pose.state,elapsed);
+      if(key&&u.actions[key])u.actions[key].timeScale=Math.max(key==='run'?.72:.62,pose.speed/(key==='run'?2.4:1.08));
+      else applyInfantryStance(u,pose.state,elapsed,pose.cover);
+      if(moving){
+        u.root.updateMatrixWorld(true);
+        const feet=[u.bones.LeftFoot,u.bones.RightFoot].filter(Boolean).map(b=>b.getWorldPosition(new THREE.Vector3()).y);
+        if(feet.length)u.model.position.y=u.modelBase.position.y+THREE.MathUtils.clamp(u.model.position.y-u.modelBase.position.y+u.root.position.y+.10-Math.min(...feet),-.16,.16);
+      }
       applyRifleGripPose(u,elapsed);
       projectContactShadow(u.contact,u.root.position.x,u.root.position.z,u.root.rotation.y,getTerrainHeight);
     }
 
     // Flickering fire light & billowing sunlit dusty smoke
     if (burningLight) burningLight.intensity = .62 + Math.sin(elapsed * 13) * .12 + Math.cos(elapsed * 23) * .07;
-    vfx.spawnDriftingDustHaze(new THREE.Vector3(3.5, 0.8, -3.5), dt);
+
 
     nextCannon -= dt;
     if (nextCannon <= 0) { fireTankMainGun(); nextCannon = 4.6 + random() * 2.2; }
@@ -1359,8 +1354,8 @@ document.querySelectorAll('.cam-btn').forEach(btn => btn.addEventListener('click
 document.getElementById('btn-damage').addEventListener('click',()=>triggerVillageDamage());
 document.getElementById('btn-salvo').addEventListener('click', () => {
   fireTankMainGun();
-  setTimeout(fireSquadBurst, 120);
-  setTimeout(fireSquadBurst, 280);
+  setTimeout(()=>fireSquadBurst(true), 120);
+  setTimeout(()=>fireSquadBurst(true), 280);
 });
 const btnAudio = document.getElementById('btn-audio');
 btnAudio.addEventListener('click', () => {
@@ -1383,7 +1378,7 @@ window.__DEMO__ = {
   get ready() { return ready; },
   ...(params.get("qa")==="1" ? { getSceneForTest:()=>({scene,vfxScene,camera,qualityKey}) } : {}),
   setCamera: (name) => setCamera(name, true),
-  triggerSalvo: () => { fireTankMainGun(); fireSquadBurst(); },
+  triggerSalvo: () => { fireTankMainGun(); fireSquadBurst(true); },
   triggerDestruction:()=>triggerVillageDamage(),
   spawnExplosionNow: () => vfx && vfx.spawnExplosion(new THREE.Vector3(7.6, getTerrainHeight(7.6, -4.6), -4.6), 1.15, true),
   setPaused: (v) => {
@@ -1401,14 +1396,14 @@ window.__DEMO__ = {
   getVisualDiagnostics: () => {
     if(!ready)return null;
     const muzzle=abramsRig.turret.localToWorld(abramsRig.muzzleLocal.clone());
-    return {muzzle:muzzle.toArray(),turretParts:visualStats.turretParts,lighting:{exposure:renderer.toneMappingExposure,sun:sun.intensity,environment:scene.environmentIntensity,fogDensity:scene.fog.density,aoBlend:gtaoPass?.blendIntensity??0},poses:squadUnits.map(u=>({type:u.cfg.pose||"moving",state:u.state,position:u.root.position.toArray(),hips:u.bones.Hips?.getWorldPosition(new THREE.Vector3()).toArray(),head:u.bones.Head?.getWorldPosition(new THREE.Vector3()).toArray(),feet:["LeftFoot","RightFoot"].map(n=>u.bones[n]?.getWorldPosition(new THREE.Vector3()).toArray()),knees:["LeftLeg","RightLeg"].map(n=>u.bones[n]?.getWorldPosition(new THREE.Vector3()).toArray()),recoil:u.recoil,shots:u.shots??0}))};
+    return {muzzle:muzzle.toArray(),turretParts:visualStats.turretParts,lighting:{exposure:renderer.toneMappingExposure,sun:sun.intensity,environment:scene.environmentIntensity,fogDensity:scene.fog.density,aoBlend:gtaoPass?.blendIntensity??0},poses:squadUnits.map(u=>({type:u.cfg.pose||"moving",state:u.state,action:u.action,rigBones:Object.keys(u.bones),position:u.root.position.toArray(),hips:u.bones.Hips?.getWorldPosition(new THREE.Vector3()).toArray(),head:u.bones.Head?.getWorldPosition(new THREE.Vector3()).toArray(),feet:["LeftFoot","RightFoot"].map(n=>u.bones[n]?.getWorldPosition(new THREE.Vector3()).toArray()),knees:["LeftLeg","RightLeg"].map(n=>u.bones[n]?.getWorldPosition(new THREE.Vector3()).toArray()),recoil:u.recoil,shots:u.shots??0}))};
   },
   getStats: () => {
     const buffer = renderer.getDrawingBufferSize(new THREE.Vector2());
     return { fps: currentFps, frameMs, triangles: Math.round(totalTriangles), squadCount: squadUnits.length,
       profile: qualityKey, seed, pixelRatio, drawingWidth: buffer.x, drawingHeight: buffer.y, shadowSize,
       ao: useAO, bloom: useBloom, packedArm: quality.arm, renderCalls, renderTriangles,
-      particles: vfx?.particles.length ?? 0, particleLimit: quality.particleLimit,
+      particles: vfx?.particles.length ?? 0, maxTransientSize:Math.max(0,...(vfx?.particles??[]).map(p=>p.size1)),maxTransientLife:Math.max(0,...(vfx?.particles??[]).map(p=>p.life)), particleLimit: quality.particleLimit,
       debris:vfx?.debris.length??0,debrisLimit:vfx?.debrisLimit??0,
       pooledLights: quality.lights, handAttached: squadUnits.filter(u => u.handAttached).length,
       textureCount: renderer.info.memory.textures, ...visualStats, cannonFlashActive:vfx?.cannonFlash.activeCount??0, muzzleLocal:abramsRig?.muzzleLocal.toArray(), poses:squadUnits.map(u=>u.cfg.pose||"moving") };

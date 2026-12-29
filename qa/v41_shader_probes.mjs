@@ -13,12 +13,12 @@ for(const [name,profile] of Object.entries(PROFILES)){
   const tex=Object.fromEntries(['grass','forest','cobble','mud','rock'].flatMap(x=>['D','A','N'].map(y=>[x+y,{}])));
   const mat=attachTerrainMaterial(new THREE.MeshStandardMaterial(),tex,profile);
   const shader={uniforms:{},vertexShader:'#include <common>\n#include <begin_vertex>',
-    fragmentShader:'#include <common>\n/*IT_MAIN*/\n#include <map_fragment>\n#include <roughnessmap_fragment>\n#include <normal_fragment_maps>\n#include <aomap_fragment>'};
+    fragmentShader:'#include <common>\n/*IT_MAIN*/\n#include <map_fragment>\n#include <roughnessmap_fragment>\n#include <normal_fragment_maps>\n#include <aomap_fragment>\n#include <opaque_fragment>'};
   mat.onBeforeCompile(shader);
   const [common,body]=shader.fragmentShader.replace(/#include <[^>]+>/g,'').split('/*IT_MAIN*/');
   probes.push({name:'terrain-'+name,
     vertex:vert('out vec4 vField;out vec4 vSplat;out vec3 vWorldPos;out float vGroundContact;out vec3 vViewPosition;','vField=vec4(.0,.4,.0,1.2);vSplat=vec4(.8,.04,.05,.1);vWorldPos=vec3(x*3.0,0.,y*3.0);vGroundContact=.12;vViewPosition=vec3(x,1.,y);'),
-    fragment:start+common+'\nin vec3 vViewPosition;out vec4 fragColor;uniform mat4 viewMatrix;struct Reflected{vec3 indirectDiffuse;};\nvoid main(){vec4 diffuseColor=vec4(1.0);vec3 normal=vec3(0.,1.,0.);float roughnessFactor=.94;Reflected reflectedLight;reflectedLight.indirectDiffuse=vec3(1.0);\n'+body+'\nfragColor=vec4(diffuseColor.rgb*reflectedLight.indirectDiffuse+normal*.00001+roughnessFactor*.00001,1.0);}'});
+    fragment:start+common+'\nin vec3 vViewPosition;out vec4 fragColor;uniform mat4 viewMatrix;uniform vec3 cameraPosition;struct Reflected{vec3 indirectDiffuse;};\nvoid main(){vec4 diffuseColor=vec4(1.0);vec3 normal=vec3(0.,1.,0.);float roughnessFactor=.94;vec3 outgoingLight=vec3(.2);Reflected reflectedLight;reflectedLight.indirectDiffuse=vec3(1.0);\n'+body+'\nfragColor=vec4(diffuseColor.rgb*reflectedLight.indirectDiffuse+normal*.00001+roughnessFactor*.00001+outgoingLight*.1,1.0);}'});
 }
 for(const opt of [{roof:true},{plaster:true},{ground:true},{interior:true},{},{plaster:true,charred:"plaster",plasterTint:[.27,.255,.225,.88]},{charred:"stone"},{charred:"brick"},{charred:"wood"},{interior:true,charred:"floor"},{charred:"trim"},{roof:true,charred:"roof"}]){
   const mat=weatherArchitecture(new THREE.MeshStandardMaterial(),opt);

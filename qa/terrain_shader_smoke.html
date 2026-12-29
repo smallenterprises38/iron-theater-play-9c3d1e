@@ -32,7 +32,7 @@ try {
   camera.position.set(4,8,11);camera.lookAt(0,0,0);
   const grass=tex(92,126,60,true), forest=tex(60,79,37,true), cobble=tex(155,146,137,true),mud=tex(106,75,47,true),rock=tex(130,123,100,true);
   const norm=tex(139,122,250), norm2=tex(117,145,250), arm=tex(240,175,0);
-  const textures={grassD:grass,forestD:forest,cobbleD:cobble,mudD:mud,rockD:rock,grassN:norm,cobbleN:norm2,grassA:arm,forestA:arm,cobbleA:arm,mudA:arm,rockA:arm};
+  const textures={grassD:grass,forestD:forest,cobbleD:cobble,mudD:mud,rockD:rock,grassN:norm,cobbleN:norm2,grassA:arm,forestA:arm,cobbleA:arm,mudA:arm,rockA:arm,sky:scene.background};
   const geometry=new THREE.PlaneGeometry(10,10,30,30);geometry.rotateX(-Math.PI/2);
   const pos=geometry.attributes.position;
   const splat=new Float32Array(pos.count*4),field=new Float32Array(pos.count*4);

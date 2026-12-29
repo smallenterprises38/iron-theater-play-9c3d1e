@@ -70,7 +70,7 @@ if(output){
   const {exportScene}=await import('./v4_static_export.mjs');
   await exportScene(data.scene,data.camera,output);
 }
-if(['4.4','4.5'].includes(stats.artRevision)){
+if(['4.4','4.5','4.6'].includes(stats.artRevision)){
   const {inspectSmokeSightlines}=await import('./v44_visibility.mjs');
   data.camera.aspect=({desktop:1280/720,balanced:1024/768,mobile:852/393})[quality];data.camera.updateProjectionMatrix();
   for(const name of ['tank','squad']){
@@ -95,12 +95,31 @@ if(stats.artRevision==='4.5'){
   if(!grounded||seen.size!==3||positions.size<10||shots===0||maxRecoil<=0||stats.infantryGearParts<4||Object.values(stats.treeSpecies).some(n=>n<1))throw Error('V45 motion QA failed '+JSON.stringify({seen:[...seen],positions:positions.size,grounded,shots,maxRecoil}));
   console.log('V45 motion QA PASS '+JSON.stringify({states:[...seen],positions:positions.size,grounded,shots,maxRecoil,species:stats.treeSpecies}));
 }
+if(stats.artRevision==='4.6'){
+  const actions=Array.from({length:4},()=>new Set()), feet=Array.from({length:4},()=>new Set()), shots=[0,0,0,0];
+  let maxSize=0,maxLife=0,maxRecoil=0,minFoot=Infinity,maxMovingFoot=-Infinity;
+  for(let i=0;i<120;i++){
+    demo.stepAndRender(.1);
+    const current=demo.getStats(),poses=demo.getVisualDiagnostics().poses;
+    maxSize=Math.max(maxSize,current.maxTransientSize);maxLife=Math.max(maxLife,current.maxTransientLife);
+    poses.forEach((p,j)=>{
+      actions[j].add(p.action);shots[j]=Math.max(shots[j],p.shots);maxRecoil=Math.max(maxRecoil,p.recoil);
+      if(![...p.hips,...p.head,...p.feet.flat()].every(Number.isFinite))throw Error('Nonfinite pose');
+      if(p.rigBones.length<20)throw Error('Missing canonical humanoid bones');
+      const moving=p.state==='walk'||p.state==='rush';
+      if(moving){const ground=Math.min(...p.feet.map(f=>f[1]-p.position[1]));minFoot=Math.min(minFoot,ground);maxMovingFoot=Math.max(maxMovingFoot,ground);feet[j].add(p.feet.flat().map(n=>n.toFixed(2)).join(','));}
+    });
+  }
+  const motion={actions:actions.map(s=>[...s]),movingFrames:feet.map(s=>s.size),shots,maxRecoil,minFoot,maxMovingFoot,maxSize,maxLife};
+  console.log('V46 motion & local dust '+JSON.stringify(motion));
+  if(actions.some(s=>['aim','fire','reload','rush','cover','walk'].some(a=>!s.has(a)))||feet.some(s=>s.size<5)||shots.some(n=>n<1)||maxRecoil<=0||minFoot<-.12||maxMovingFoot>.35||maxSize>2.65||maxLife>1.5||stats.foliageAtlases!==4)throw Error('V46 performance/dust regression '+JSON.stringify(motion));
+}
 const beforeDamage=demo.getStats();
 if(!demo.triggerDestruction()||demo.triggerDestruction()||demo.getStats().ruinedBuildings!==2)throw new Error('V4 structure state swap failed');
 demo.triggerSalvo();demo.stepAndRender(.035);
 const after=demo.getStats();
 if(after.debris>after.debrisLimit||after.particles>after.particleLimit||after.buildings!==beforeDamage.buildings)throw new Error('V4 combat effects budget failed');
-if(['4.3','4.4','4.5'].includes(beforeDamage.artRevision)){
+if(['4.3','4.4','4.5','4.6'].includes(beforeDamage.artRevision)){
   if(beforeDamage.architectureStyles!==8||beforeDamage.dormers!==3||beforeDamage.porches!==2||beforeDamage.distantSmokeColumns!==3||beforeDamage.ruinSmokePuffs!==({desktop:12,balanced:9,mobile:6}[quality])||after.cannonFlashActive<1)throw new Error('V4.3 presentation stats failed '+JSON.stringify(after));
   demo.stepAndRender(.27);
   if(demo.getStats().cannonFlashActive!==0)throw new Error('V4.3 cannon flash did not expire');

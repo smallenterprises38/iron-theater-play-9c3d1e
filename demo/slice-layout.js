@@ -43,17 +43,17 @@ export function parcelSample(x,z){
   const road=roadDist(x,z);
   if(road<5.0)return {weight,kind,row,parcel};
   for(const p of PARCELS){
-    const margin=p.kind==='crop'?1:2.2;
+    const margin=p.kind==='crop'?2.2:3.4;
     if(Math.abs(x-p.x)>p.hx+p.hz*.24+margin||Math.abs(z-p.z)>p.hz+p.hx*.24+margin)continue;
     if(inBuilding(x,z,.65))continue;
     const c=Math.cos(p.yaw),s=Math.sin(p.yaw),dx=x-p.x,dz=z-p.z;
     const u=dx*c-dz*s,v=dx*s+dz*c;
     const crop=p.kind==='crop';
-    const jitter=(noise(x*.36,z*.36)-.5)*(crop?.8:2.1)+(noise(x*.12+19,z*.12-8)-.5)*(crop?0:1.4);
+    const jitter=(noise(x*.36,z*.36)-.5)*(crop?2.0:2.7)+(noise(x*.12+19,z*.12-8)-.5)*(crop?.8:1.8);
     // Harvest/plow headlands taper at rounded corners, unlike cropped garden beds.
     const edge=crop?Math.min(p.hx-Math.abs(u),p.hz-Math.abs(v))+jitter:
       Math.min(p.hx,p.hz)*(1-Math.pow(Math.pow(Math.abs(u)/p.hx,5)+Math.pow(Math.abs(v)/p.hz,5),.2))+jitter;
-    const w=smooth(crop?-.32:-.90,crop?1.0:1.95,edge)*smooth(5.0,6.1,road);
+    const w=smooth(crop?-.85:-1.45,crop?1.5:2.65,edge)*smooth(5.0,6.1,road);
     if(w>weight){weight=w;kind=p.kind;row=u;parcel=p.id;}
   }
   return {weight,kind,row,parcel};

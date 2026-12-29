@@ -30,23 +30,29 @@ export function makeBattleSky(profile='desktop',seed=2026){
       // Angular, horizontally stretched layered cloud deck. Vertical structure
       // intersects the actual 0-18 degree low-camera sky rather than fading
       // to uniform fog exactly at the horizon.
-      const low=sm(-.065,.025,sy), band=1-sm(.14,.31,sy);
-      const n0=volume(dx*5.2+21,sy*8.2+13,dz*5.2+54);
-      const n1=volume(dx*11+17,sy*14+22,dz*11+42);
-      const n2=volume(dx*23+28,sy*29+39,dz*23+51);
-      const n3=volume(dx*48+9,sy*54+18,dz*48+35);
-      const deck=.48*n0+.29*n1+.16*n2+.07*n3;
-      const edges=sm(.38,.60,deck);
-      const cloud=Math.max(edges*low,sm(.41,.69,deck+.11)*band*sm(-.08,.015,sy));
-      const heightLight=sm(.03,.24,sy);
-      // Darker cloud undersides and pale rolling tops; higher-frequency gaps
-      // retain a readable blue-grey horizon even after ACES tone mapping.
-      const shade=sm(.35,.76,deck+.14*heightLight+.16*(n2-.5));
-      const rim=sm(.52,.67,deck)*sm(.40,.72,n1)*.15;
+      const low=sm(-.055,.015,sy), band=1-sm(.20,.43,sy);
+      // Multi-scale warped density produces defined scalloped cloud edges;
+      // a horizontal cloud base with columns rising above it gives volume.
+      const wx=volume(dx*5+13,sy*8+23,dz*5+31)-.5;
+      const wz=volume(dx*5+71,sy*8+29,dz*5+14)-.5;
+      const px=dx+.11*wx,pz=dz+.11*wz;
+      const n0=volume(px*6+21,sy*9+13,pz*6+54);
+      const n1=volume(px*14+17,sy*17+22,pz*14+42);
+      const n2=volume(px*31+28,sy*35+39,pz*31+51);
+      const n3=volume(px*71+9,sy*76+18,pz*71+35);
+      const deck=.53*n0+.27*n1+.13*n2+.07*n3;
+      const cloudBase=.045+.055*volume(dx*6+5,0,dz*6+49);
+      const lowBank=sm(cloudBase-.06,cloudBase+.005,sy);
+      const cloud=Math.max(sm(.49,.545,deck)*low,sm(.50,.555,deck+.035)*band*lowBank);
+      const towardSun=volume((px-.035)*14+17,(sy+.036)*17+22,(pz+.035)*14+42);
+      const relief=clamp(.50+(n1-towardSun)*1.25+(n2-.5)*.42);
+      const heightLight=sm(cloudBase-.035,cloudBase+.19,sy);
+      const shade=clamp(.13+.43*heightLight+.38*relief+.18*sm(.54,.75,deck));
+      const rim=sm(.50,.57,deck)*(1-sm(.57,.67,deck))*.12*heightLight;
       const i=(y*width+x)*4;
       for(let c=0;c<3;c++){
         const sky=[113,142,159][c]*(1-t)+[76,116,146][c]*t;
-        const cloudCol=[81,88,94][c]*(1-shade)+[204,207,204][c]*shade;
+        const cloudCol=[91,102,115][c]*(1-shade)+[235,234,222][c]*shade;
         data[i+c]=Math.max(0,Math.min(255,Math.round(sky*(1-cloud)+cloudCol*cloud+rim*70)));
       }
       data[i+3]=255;
