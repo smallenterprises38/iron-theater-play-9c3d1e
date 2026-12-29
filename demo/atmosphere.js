@@ -13,6 +13,13 @@ export function makeBattleSky(profile='desktop',seed=2026){
     u=u*u*(3-2*u);v=v*v*(3-2*v);
     return (at(a,b)*(1-u)+at(a+1,b)*u)*(1-v)+(at(a,b+1)*(1-u)+at(a+1,b+1)*u)*v;
   };
+  // Seamless 3D value-noise layers projected from sky direction; unlike the
+  // old highly sheared 2D coordinates these retain rounded billow contours.
+  function volume(x,y,z){
+    const iy=Math.floor(y), f=y-iy, k=f*f*(3-2*f);
+    const a=noise(x+iy*17.71,z+iy*31.37),b=noise(x+(iy+1)*17.71,z+(iy+1)*31.37);
+    return a+(b-a)*k;
+  }
   const clamp=x=>Math.max(0,Math.min(1,x)),sm=(a,b,x)=>{const t=clamp((x-a)/(b-a));return t*t*(3-2*t);};
   const data=new Uint8Array(width*height*4);
   for(let y=0;y<height;y++){
@@ -24,22 +31,22 @@ export function makeBattleSky(profile='desktop',seed=2026){
       // intersects the actual 0-18 degree low-camera sky rather than fading
       // to uniform fog exactly at the horizon.
       const low=sm(-.065,.025,sy), band=1-sm(.14,.31,sy);
-      const n0=noise(dx*4.9+21,dz*4.9+54+sy*18.0);
-      const n1=noise(dx*10.5+17+sy*11,dz*10.5+42-sy*32);
-      const n2=noise(dx*23+28-sy*17,dz*23+51+sy*65);
-      const n3=noise(dx*48+9+sy*42,dz*48+35-sy*92);
+      const n0=volume(dx*5.2+21,sy*8.2+13,dz*5.2+54);
+      const n1=volume(dx*11+17,sy*14+22,dz*11+42);
+      const n2=volume(dx*23+28,sy*29+39,dz*23+51);
+      const n3=volume(dx*48+9,sy*54+18,dz*48+35);
       const deck=.48*n0+.29*n1+.16*n2+.07*n3;
       const edges=sm(.38,.60,deck);
       const cloud=Math.max(edges*low,sm(.41,.69,deck+.11)*band*sm(-.08,.015,sy));
       const heightLight=sm(.03,.24,sy);
       // Darker cloud undersides and pale rolling tops; higher-frequency gaps
       // retain a readable blue-grey horizon even after ACES tone mapping.
-      const shade=sm(.42,.76,deck+.16*heightLight+.12*(n2-.5));
+      const shade=sm(.35,.76,deck+.14*heightLight+.16*(n2-.5));
       const rim=sm(.52,.67,deck)*sm(.40,.72,n1)*.15;
       const i=(y*width+x)*4;
       for(let c=0;c<3;c++){
         const sky=[113,142,159][c]*(1-t)+[76,116,146][c]*t;
-        const cloudCol=[65,79,91][c]*(1-shade)+[213,216,210][c]*shade;
+        const cloudCol=[81,88,94][c]*(1-shade)+[204,207,204][c]*shade;
         data[i+c]=Math.max(0,Math.min(255,Math.round(sky*(1-cloud)+cloudCol*cloud+rim*70)));
       }
       data[i+3]=255;
@@ -65,11 +72,11 @@ export function makeHorizonSmoke(scene,map,profile='desktop',seed=2026){
   }
   function update(seconds){
     for(const p of puffs){
-      const t=(p.phase+seconds*.025)%1,s=5.0+11.0*t;
+      const t=(p.phase+seconds*.025)%1,s=7.5+13.0*t;
       p.sprite.position.set(p.x-8*t*t+p.offset,p.y+1.5+t*(36+p.i*2),p.z-t*8+p.offset);
-      p.sprite.scale.set(s,s*1.60,1);
+      p.sprite.scale.set(s,s*1.65,1);
       p.sprite.material.rotation=p.spin+t*.22;
-      p.sprite.material.opacity=smokeFade(t)*.32;
+      p.sprite.material.opacity=smokeFade(t)*.31;
     }
   }
   function smokeFade(t){return Math.min(1,t*14)*Math.min(1,(1-t)*6);}

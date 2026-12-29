@@ -14,6 +14,7 @@ import { SLICE, BUILDINGS, terrainHeight, roadEW, roadNS, roadDist, layerWeights
 import { buildVillage, weatherArchitecture, damageVillageBuilding, ruinEffectAnchors } from './village-buildings.js';
 import { buildWoodland, buildMeadow } from './village-vegetation.js';
 import { calibrateVehicleMaterials, attachAbramsTurret, weaponMuzzle, captureRestPose, applyCoverPose } from './unit-presentation.js';
+import { SQUAD_LAYOUT, sampleInfantryMotion, resetInfantryPose, applyInfantryStance, addInfantryGear } from './infantry-motion.js';
 import { makeContactTexture, createContactShadow, projectContactShadow, addVehicleContacts } from './contact-shadow.js';
 
 import { makeBattleSky, makeHorizonSmoke } from './atmosphere.js';
@@ -452,7 +453,7 @@ class CombatVFX {
           1.25, 4.1 + random() * 1.3, 2.2 + random() * 1.4, 0xb9afa0, 0.62, false, 0.96, 0.45, 2);
       }
       // Ground dust shockwave kicked up under the cannon barrel
-      const groundPos = pos.clone();
+      const groundPos = pos.clone().addScaledVector(dir,1.35);
       groundPos.y = getTerrainHeight(pos.x, pos.z) + 0.35;
       const dustCount = detailCount(6);
       for (let i = 0; i < dustCount; i++) {
@@ -460,7 +461,7 @@ class CombatVFX {
         const spd = 2.6 + random() * 2.0;
         this.spawnSprite(this.texSmoke, groundPos.clone().add(new THREE.Vector3(Math.cos(a) * 0.7, 0.1, Math.sin(a) * 0.7)),
           new THREE.Vector3(Math.cos(a) * spd, 0.4 + random() * 0.5, Math.sin(a) * spd),
-          1.6, 5.2, 2.4 + random() * 1.1, 0xb8aa94, 0.48, false, 0.95, 0.28, 2);
+          1.1, 4.0, 1.9 + random() * 1.1, 0xb8aa94, 0.34, false, 0.95, 0.28, 2);
       }
       this.pulseLight(pos.clone().addScaledVector(dir, 1.2), 0xffb858, 18, 26, 0.22);
     } else {
@@ -691,7 +692,7 @@ let burningLight = null;
 let contactTexture = null;
 let ready = false;
 let villageRoots=[],villageMats=null;
-const visualStats={artRevision:"4.4",detailWidth:SLICE.half*2,landscapeWidth:SLICE.visualHalf*2,buildings:0,ruinedBuildings:0,treeCount:0,treeTriangles:0,grassTufts:0,turretParts:0};
+const visualStats={artRevision:"4.5",detailWidth:SLICE.half*2,landscapeWidth:SLICE.visualHalf*2,buildings:0,ruinedBuildings:0,treeCount:0,treeTriangles:0,grassTufts:0,turretParts:0};
 function refreshArchitectureStats(){
   const metrics=villageRoots.map(r=>r.userData.architecture||{});
   for(const key of ['quoins','lintels','shutters','dormers','porches','doorPanels','openBurntBays','burntInteriorPieces'])visualStats[key]=metrics.reduce((sum,m)=>sum+(m[key]||0),0);
@@ -898,12 +899,7 @@ async function init() {
     }
   });
 
-  const squadConfigs=[
-    {x:1.55,z:4.7,yaw:2.40,role:'pointman',anim:'walk',speed:.60,pathA:[1.2,5.1],pathB:[2.0,4.4]},
-    {x:3.1,z:4.15,yaw:2.57,role:'rifleman',pose:'crouch',speed:0},
-    {x:4.55,z:3.9,yaw:2.68,role:'cover',pose:'low-cover',speed:0},
-    {x:6.1,z:3.80,yaw:2.75,role:'support',pose:'brace',speed:0},
-  ];
+  const squadConfigs=SQUAD_LAYOUT;
   for (const sc of squadConfigs) {
     const unitRoot = new THREE.Group();
     const model = SkeletonUtils.clone(natoSoldierGltf.scene);
@@ -922,7 +918,8 @@ async function init() {
             nm.metalnessMap = null;
             nm.roughness = 0.88;
             nm.metalness = 0.06;
-            nm.envMapIntensity = 0.36;
+            nm.envMapIntensity = 0.28;
+            nm.color.multiply(new THREE.Color(({radio:0xe9e5d6,roll:0xd9dfc5,light:0xd8d5c8,pouch:0xf0e3c9})[sc.gear]));
             if (nm.map) nm.map.anisotropy = Math.min(quality.anisotropy, renderer.capabilities.getMaxAnisotropy());
             return nm;
           });
@@ -939,18 +936,8 @@ async function init() {
     scene.add(unitRoot);
 
     const mixer = new THREE.AnimationMixer(model);
-    const clip = sc.speed>0 ? (natoSoldierGltf.animations.find(a => a.name.toLowerCase().includes(sc.anim)) || natoSoldierGltf.animations[0]) : null;
-    if (clip) {
-      const action = mixer.clipAction(clip);
-      action.play();
-      if (sc.speed === 0) {
-        action.time = sc.timePose * clip.duration;
-        action.timeScale = 0.0;
-      } else {
-        action.timeScale = sc.speed;
-      }
-    }
-    mixer.update(0);
+    const actions = Object.fromEntries(natoSoldierGltf.animations.map(clip=>[clip.name.toLowerCase(),mixer.clipAction(clip)]));
+    // Capture the untouched bind/rest skeleton, not the first frame of a walk.
     unitRoot.updateMatrixWorld(true);
 
     const bones = {};
@@ -961,16 +948,18 @@ async function init() {
     if (hand) hand.add(m4);
     else unitRoot.add(m4);
 
-    const contact = addContact(sc.x, sc.z, sc.yaw, 0.64, 0.74, quality.contactOpacity * 0.86);
+    const contact = addContact(sc.x, sc.z, sc.yaw, 0.64, sc.stance==="prone"?1.24:0.74, quality.contactOpacity * 0.86);
     mixers.push(mixer);
     const unit = {
       root: unitRoot, model, cfg: sc, weapon: m4, bones, handAttached: Boolean(hand), contact,
-      restPose: captureRestPose(bones),
+      restPose: captureRestPose(bones), actions, mixer, modelBase:{position:model.position.clone(),quaternion:model.quaternion.clone()}, recoil:0, state:"watch",
       phase: random() * Math.PI * 2,
       tMove: 0.35,
       dirMove: 1,
     };
-    if(sc.pose)applyCoverPose(unit,sc.pose,0);
+    visualStats.infantryGearParts=(visualStats.infantryGearParts??0)+addInfantryGear(unit);
+    unit.state=sc.stance??"watch";
+    applyInfantryStance(unit,unit.state,0);
     applyRifleGripPose(unit, 0);
     squadUnits.push(unit);
   }
@@ -992,7 +981,7 @@ async function init() {
   placeSandbags(2.1, 2.7, 0.45);
   placeSandbags(4.0, 2.3, 0.25);
   placeSandbags(5.9, 2.4, -0.05);
-  placeSandbags(-7.4, -3.6, 0.12);
+  placeSandbags(-9.1, -5.0, 0.12);
 
   const placeProp = (src, x, z, rotY, scale = 1.0, tintHex = null) => {
     const c = src.clone(true);
@@ -1162,7 +1151,10 @@ function fireTankMainGun() {
 
 function fireSquadBurst() {
   if (!vfx || squadUnits.length === 0) return;
-  const u = squadUnits[Math.floor(random() * squadUnits.length)];
+  const available=squadUnits.filter(u=>u.state!=="walk"&&u.state!=="rush");
+  const u = available[Math.floor(random() * available.length)];
+  if(!u)return;
+  u.recoil=1; u.shots=(u.shots??0)+1;
   const {origin,direction}=weaponMuzzle(u.weapon);
   const target=origin.clone().addScaledVector(direction,18);
   vfx.spawnMuzzleBlast(origin,direction,false);
@@ -1252,8 +1244,12 @@ function applyRifleGripPose(u, t) {
     .addScaledVector(_ikFwd, 0.27);
 
   const aimYaw = yaw - 0.20 + Math.sin(t * 0.8 + u.phase) * 0.04;
-  const aimPitch = 0.03;
-  _ikRifleQuat.setFromEuler(new THREE.Euler(aimPitch, aimYaw, 0.08, 'YXZ'));
+  const moving=u.state==="walk"||u.state==="rush";
+  const aimPitch = moving?.36: .035-(u.recoil??0)*.05;
+  _ikRiflePos.addScaledVector(_ikFwd,-.044*(u.recoil??0));
+  if(moving)_ikRiflePos.addScaledVector(_ikUp,-.08);
+  if(u.state==="prone")_ikRiflePos.addScaledVector(_ikUp,.015);
+  _ikRifleQuat.setFromEuler(new THREE.Euler(aimPitch, aimYaw, moving?.21:.045+(.07*Math.sin(u.phase)), 'YXZ'));
   _ikMatRifle.compose(_ikRiflePos, _ikRifleQuat, _ikRifleScale);
 
   // Exact world-space grip targets on the M4A1 (pistol grip + forward handguard)
@@ -1264,6 +1260,7 @@ function applyRifleGripPose(u, t) {
   _ikRightPole.copy(_ikSpinePos).addScaledVector(_ikRight, 0.55).addScaledVector(_ikUp, -0.35).addScaledVector(_ikFwd, 0.05);
   _ikLeftPole.copy(_ikSpinePos).addScaledVector(_ikRight, -0.45).addScaledVector(_ikUp, -0.45).addScaledVector(_ikFwd, 0.18);
 
+  if(u.state==="prone"){_ikRightPole.y=Math.max(u.root.position.y+.10,_ikRightPole.y);_ikLeftPole.y=Math.max(u.root.position.y+.10,_ikLeftPole.y);}
   solveTwoBoneArmIK(b.RightArm, b.RightForeArm, b.RightHand, _ikRightGrip, _ikRightPole);
   solveTwoBoneArmIK(b.LeftArm, b.LeftForeArm, b.LeftHand, _ikLeftGrip, _ikLeftPole);
 
@@ -1295,26 +1292,24 @@ function advanceDemo(dt) {
       abramsRig.turret.position.z -= abramsRig.recoil * .18;
     }
 
-    // Pointman advances between cover positions; stationary cover team breathes/scans
+    // Keyed visual performance: no changes to simulation or combat rules.
     for (const u of squadUnits) {
-      if (u.cfg.pathA && u.cfg.pathB) {
-        u.tMove += dt * 0.22 * u.dirMove;
-        if (u.tMove > 1) { u.tMove = 1; u.dirMove = -1; }
-        if (u.tMove < 0) { u.tMove = 0; u.dirMove = 1; }
-        const nx = THREE.MathUtils.lerp(u.cfg.pathA[0], u.cfg.pathB[0], u.tMove);
-        const nz = THREE.MathUtils.lerp(u.cfg.pathA[1], u.cfg.pathB[1], u.tMove);
-        const dx = (u.cfg.pathB[0] - u.cfg.pathA[0]) * u.dirMove;
-        const dz = (u.cfg.pathB[1] - u.cfg.pathA[1]) * u.dirMove;
-        u.root.position.set(nx, getTerrainHeight(nx, nz), nz);
-        const targetYaw = Math.atan2(dx, dz);
-        const turn = Math.atan2(Math.sin(targetYaw - u.root.rotation.y), Math.cos(targetYaw - u.root.rotation.y));
-        u.root.rotation.y += turn * (1 - Math.exp(-dt * 9));
-      } else {
-        u.root.rotation.y = u.cfg.yaw + Math.sin(elapsed * 0.75 + u.phase) * 0.09;
+      const pose=sampleInfantryMotion(u.cfg,elapsed);
+      const moving=pose.state==='walk'||pose.state==='rush';
+      u.root.position.set(pose.x,getTerrainHeight(pose.x,pose.z),pose.z);
+      const targetYaw=pose.yaw+(moving?0:Math.sin(elapsed*.75+u.phase)*.10);
+      const turn=Math.atan2(Math.sin(targetYaw-u.root.rotation.y),Math.cos(targetYaw-u.root.rotation.y));
+      u.root.rotation.y+=turn*(1-Math.exp(-dt*12));
+      const key=moving?(pose.state==='rush'?'run':'walk'):null;
+      if(u.state!==pose.state){
+        u.mixer.stopAllAction();resetInfantryPose(u);
+        if(key&&u.actions[key])u.actions[key].reset().play();
       }
-      if(u.cfg.pose)applyCoverPose(u,u.cfg.pose,elapsed*1.9+u.phase);
-      applyRifleGripPose(u, elapsed);
-      projectContactShadow(u.contact, u.root.position.x, u.root.position.z, u.root.rotation.y, getTerrainHeight);
+      u.state=pose.state;u.recoil*=Math.exp(-dt*17);
+      if(key&&u.actions[key])u.actions[key].timeScale=Math.max(.12,pose.speed/(key==='run'?2.4:1.08));
+      else applyInfantryStance(u,pose.state,elapsed);
+      applyRifleGripPose(u,elapsed);
+      projectContactShadow(u.contact,u.root.position.x,u.root.position.z,u.root.rotation.y,getTerrainHeight);
     }
 
     // Flickering fire light & billowing sunlit dusty smoke
@@ -1406,7 +1401,7 @@ window.__DEMO__ = {
   getVisualDiagnostics: () => {
     if(!ready)return null;
     const muzzle=abramsRig.turret.localToWorld(abramsRig.muzzleLocal.clone());
-    return {muzzle:muzzle.toArray(),turretParts:visualStats.turretParts,lighting:{exposure:renderer.toneMappingExposure,sun:sun.intensity,environment:scene.environmentIntensity,fogDensity:scene.fog.density,aoBlend:gtaoPass?.blendIntensity??0},poses:squadUnits.map(u=>({type:u.cfg.pose||"moving",hips:u.bones.Hips?.getWorldPosition(new THREE.Vector3()).toArray()}))};
+    return {muzzle:muzzle.toArray(),turretParts:visualStats.turretParts,lighting:{exposure:renderer.toneMappingExposure,sun:sun.intensity,environment:scene.environmentIntensity,fogDensity:scene.fog.density,aoBlend:gtaoPass?.blendIntensity??0},poses:squadUnits.map(u=>({type:u.cfg.pose||"moving",state:u.state,position:u.root.position.toArray(),hips:u.bones.Hips?.getWorldPosition(new THREE.Vector3()).toArray(),head:u.bones.Head?.getWorldPosition(new THREE.Vector3()).toArray(),feet:["LeftFoot","RightFoot"].map(n=>u.bones[n]?.getWorldPosition(new THREE.Vector3()).toArray()),knees:["LeftLeg","RightLeg"].map(n=>u.bones[n]?.getWorldPosition(new THREE.Vector3()).toArray()),recoil:u.recoil,shots:u.shots??0}))};
   },
   getStats: () => {
     const buffer = renderer.getDrawingBufferSize(new THREE.Vector2());

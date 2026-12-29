@@ -31,10 +31,10 @@ for(const opt of [{roof:true},{plaster:true},{ground:true},{interior:true},{},{p
 }
 const {calibrateVehicleMaterials}=await import('../demo/unit-presentation.js');
 const root=new THREE.Group(),mesh=new THREE.Mesh(new THREE.BoxGeometry(2,2,4),new THREE.MeshStandardMaterial());root.add(mesh);calibrateVehicleMaterials(root);
-const shader={uniforms:{},vertexShader:'#include <common>\n#include <begin_vertex>',fragmentShader:'#include <common>\n/*IT_MAIN*/\n#include <color_fragment>'};
+const shader={uniforms:{},vertexShader:'#include <common>\n#include <begin_vertex>',fragmentShader:'#include <common>\n/*IT_MAIN*/\n#include <color_fragment>\n#include <roughnessmap_fragment>'};
 mesh.material.onBeforeCompile(shader);
 const [common,body]=shader.fragmentShader.replace(/#include <[^>]+>/g,'').split('/*IT_MAIN*/');
 probes.push({name:'vehicle-local-grime',
   vertex:vert('out vec3 itPartPosition;','itPartPosition=vec3(x,y,0.0);'),
-  fragment:start+common+'\nout vec4 fragColor;\nvoid main(){vec4 diffuseColor=vec4(.4,.3,.2,1.);\n'+body+'\nfragColor=diffuseColor;}'});
+  fragment:start+common+'\nout vec4 fragColor;\nvoid main(){vec4 diffuseColor=vec4(.4,.3,.2,1.);float roughnessFactor=.88;\n'+body+'\nfragColor=diffuseColor+roughnessFactor*.00001;}'});
 process.stdout.write(JSON.stringify(probes));

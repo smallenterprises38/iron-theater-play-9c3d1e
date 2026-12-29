@@ -161,7 +161,7 @@ function house(spec,mats){
     }
     for(let i=0;i<5;i++){
       const x=w*.18+i*w*.045;
-      b(wood,1.35,.13,.15,x,.85+i*.20,-d*.13+i*.31,.12,.17,-.55);
+      b(wood,.76+hash(i,31)*.72,.10,.13,x,.55+hash(i,33)*.35,-d*.15+hash(i,35)*d*.26,.08,hash(i,38)*2.5,-.35+hash(i,39)*.65);
       metrics.burntInteriorPieces++;
     }
   }

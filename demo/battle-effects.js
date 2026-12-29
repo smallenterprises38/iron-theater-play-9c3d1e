@@ -50,6 +50,13 @@ export function makeBattleEffectTextures(seed=2026){
     return [mix(.60,.99,hot),mix(.10,.60,hot),mix(.025,.19,hot),ramp*edge*.94];
   });
   const flame=hotCloud('V44 turbulent incandescent cloud',6,true);
+  const ember=rgbaTexture(96,96,'V45 soft ember radiance',(u,v)=>{
+    const x=(u-.5)*2,y=(v-.5)*2;
+    const n=noise(u*8+9,v*7)*.7+noise(u*21,v*23)*.3;
+    const d=Math.exp(-(x*x*4.4+y*y*5.2))*(.65+.35*n);
+    const edge=(1-smooth(.56,.96,Math.max(Math.abs(x),Math.abs(y))));
+    return [1,.75+.20*d,.47+.22*d,d*edge*.96];
+  });
   const burst=hotCloud('V44 short-lived impact core',21,false);
   // Denser charcoal billow for sustained smoke; non-additive, with soft edges.
   const soot=rgbaTexture(128,128,'V44 charcoal billow',(u,v)=>{
@@ -57,7 +64,7 @@ export function makeBattleEffectTextures(seed=2026){
     let d=0;for(const [a,b,r] of lobes)d=Math.max(d,Math.exp(-((x-a)**2+(y-b)**2)/((r*1.12)**2)));
     const n=noise(u*12,v*13)*.60+noise(u*29,v*33)*.40;
     const edge=1-smooth(.77,.98,Math.max(Math.abs(x),Math.abs(y)));
-    const alpha=smooth(.06,.41,d+(n-.5)*.29)*edge;
+    const alpha=smooth(.03,.76,d+(n-.5)*.22)*edge;
     const shade=clamp(.65+.21*n+.11*y-.12*d);
     return [shade,shade*.99,shade*.98,alpha];
   });
@@ -71,7 +78,7 @@ export function makeBattleEffectTextures(seed=2026){
     const a=smooth(.01,.27,d),hot=smooth(.2,.8,d);
     return [1,mix(.39,1,hot),mix(.035,.87,hot),a];
   });
-  return {smoke,flame,flash,burst,soot};
+  return {smoke,flame,flash,burst,soot,ember};
 }
 
 export function makeRuinFire(scene,tex,profile,origin,seed=2026,anchors=null){
@@ -85,7 +92,7 @@ export function makeRuinFire(scene,tex,profile,origin,seed=2026,anchors=null){
     smoke.push({sprite,phase:(i+.45)/n,drift:(rng()-.5)*1.1,spin:(rng()-.5)*.6});
   }
   for(let i=0;i<f;i++){
-    const mat=new THREE.SpriteMaterial({map:tex.flame,color:i===1?0xb96b38:0xc78750,transparent:true,opacity:.45,depthWrite:false,depthTest:true,blending:THREE.NormalBlending});
+    const mat=new THREE.SpriteMaterial({map:tex.ember??tex.flame,color:i===1?0xffbe72:0xf7a75c,transparent:true,opacity:.45,depthWrite:false,depthTest:true,blending:THREE.NormalBlending});
     const sprite=new THREE.Sprite(mat);sprite.name='V43 ruin flame';sprite.userData.effect='recessed-ember';scene.add(sprite);
     flames.push({sprite,phase:rng()*6,pocket:pockets[i%pockets.length].clone(),dx:(rng()-.5)*.12,dz:(rng()-.5)*.12});
   }
@@ -94,15 +101,15 @@ export function makeRuinFire(scene,tex,profile,origin,seed=2026,anchors=null){
       const t=(p.phase+seconds*.088)%1;
       // The broken roof is an exhaust opening; wind carries a coherent dark
       // plume west and away from the close-up cameras, into the road gap.
-      const rise=t*10.4,s=1.65+3.8*t;
+      const rise=t*10.4,s=2.3+4.4*t;
       p.sprite.position.set(vent.x-8.5*t*t+p.drift*t,vent.y+rise,vent.z-12*t*t+p.drift*.4);
-      p.sprite.scale.set(s,s*1.18,1);p.sprite.material.rotation=p.spin+t*.22;
-      p.sprite.material.opacity=smooth(0,.095,t)*(1-smooth(.76,1,t))*(.82-.24*t);
+      p.sprite.scale.set(s,s*1.47,1);p.sprite.material.rotation=.58+p.spin*.40+t*.43;
+      p.sprite.material.opacity=smooth(0,.095,t)*(1-smooth(.76,1,t))*(.66-.22*t);
     }
     for(const p of flames){
-      const h=.49+.09*Math.sin(seconds*8+p.phase)+.055*Math.cos(seconds*13+p.phase);
+      const h=.50+.065*Math.sin(seconds*5+p.phase)+.025*Math.cos(seconds*11+p.phase);
       p.sprite.position.copy(p.pocket).add(new THREE.Vector3(p.dx+.025*Math.sin(seconds*5+p.phase),h*.32,p.dz));
-      p.sprite.scale.set(h*.86,h,1);p.sprite.material.opacity=.39+.09*Math.sin(seconds*9+p.phase);
+      p.sprite.scale.set(h*.86,h,1);p.sprite.material.opacity=.34+.055*Math.sin(seconds*7+p.phase);
     }
   }
   update(0);return {smokeCount:n,flameCount:f,update};

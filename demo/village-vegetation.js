@@ -59,7 +59,7 @@ function canopyCards(clusters,cards,rnd,{sizeMin=.58,sizeRange=.62}={}){
 }
 function prototype(seed,quality,leafMat,barkMat,form=0){
   const rnd=makeRandom(seed), stalks=[], clusters=[];
-  const h=7.6+rnd()*2.0, spread=form===1?.79:form===2?1.12:1;
+  const h=7.6+rnd()*2.0, spread=form===1?.42:form===2?.82:1;
   const phase=rnd()*Math.PI*2,bend=.42+rnd()*.44;
   const center=t=>new THREE.Vector3(Math.sin(t*2.7+phase)*bend*t,h*t,Math.cos(t*2.9+phase)*bend*t);
   const pts=[new THREE.Vector3(0,-.12,0),center(.055),center(.20),center(.40),center(.60),center(.80),center(1)];
@@ -70,8 +70,8 @@ function prototype(seed,quality,leafMat,barkMat,form=0){
     stalks.push(branch(new THREE.Vector3(Math.cos(a)*r,-.08,Math.sin(a)*r),new THREE.Vector3(0,.52,0),.035,.13,5));
   }
   for(let i=0;i<10;i++){
-    const angle=i*2.399+rnd()*.52, t=.28+i*.056, start=center(t);
-    const rad=(2.65-i*.10)*spread*(.91+rnd()*.30);
+    const angle=i*2.399+rnd()*.52, t=(form===1?.19:.28)+i*(form===1?.070:.056), start=center(t);
+    const rad=(form===2?(3.0-i*.25):(2.65-i*.10))*spread*(.83+rnd()*.47);
     const mid=start.clone().add(new THREE.Vector3(Math.cos(angle)*rad*.54,.64+rnd()*.56,Math.sin(angle)*rad*.54));
     const end=mid.clone().add(new THREE.Vector3(Math.cos(angle)*rad*.52,.66+rnd()*.62,Math.sin(angle)*rad*.52));
     stalks.push(branch(start,mid,.13*(1-i*.045),.065),branch(mid,end,.065,.021));
@@ -79,14 +79,14 @@ function prototype(seed,quality,leafMat,barkMat,form=0){
       const theta=angle+(k-1)*1.15;
       const tip=end.clone().add(new THREE.Vector3(Math.cos(theta)*(.64+rnd()*.62),rnd()*.69,Math.sin(theta)*(.64+rnd()*.62)));
       stalks.push(branch(mid,tip,.037,.006));
-      clusters.push([tip,1.05+(1-i*.1)*.36+rnd()*.18,form===1?1.32:1.04]);
+      clusters.push([tip,(form===1?.59:form===2?.65:1.05)+(1-i*.1)*.36+rnd()*.18,form===1?1.55:form===2?.63:1.04]);
     }
     // Fill the interior of the canopy instead of exposing an umbrella of sticks.
-    if(i%2===0)clusters.push([mid.clone().lerp(end,.52).add(new THREE.Vector3(0,.50,0)),1.12,1.14]);
+    if(i%2===0)clusters.push([mid.clone().lerp(end,.52).add(new THREE.Vector3(0,.36,0)),form===1?.61:form===2?.66:1.12,form===2?.77:1.14]);
   }
-  clusters.push([center(.90),1.37,1.10],[center(.79).add(new THREE.Vector3(-.25,.25,.20)),1.36,1.08]);
+  clusters.push([center(.94),form===1?.63:form===2?.42:1.37,1.24],[center(.82).add(new THREE.Vector3(-.25,.25,.20)),form===1?.73:form===2?.62:1.36,1.08]);
   const cards=quality==='desktop'?24:quality==='balanced'?18:11;
-  const leaves=canopyCards(clusters,cards,rnd,{sizeMin:.58,sizeRange:.67});
+  const leaves=canopyCards(clusters,cards,rnd,{sizeMin:form===2?.40:form===1?.45:.58,sizeRange:form===2?.47:.67});
   const trunk=mergeGeometries(stalks);stalks.forEach(g=>g.dispose());
   return {trunk,leaves,leafMat,barkMat,h};
 }
@@ -120,15 +120,18 @@ export function buildWoodland(scene,{oak,barkD,barkN,qualityKey,seed=2026,onGrou
     p.push([x,z,7+rng()*4.6]);
   }
   const dummy=new THREE.Object3D();
-  let triangles=0;
+  let triangles=0;const species={broadleaf:0,poplar:0,conifer:0,hedgerow:0};
   p.forEach(([x,z,h],i)=>{
-    const k=i%proto.length, pr=proto[k], scale=h/pr.h;
+    const k=i<7?[0,1,0,2,0,0,1][i]:[0,0,1,0,2,0,1,2][i%8], pr=proto[k];
+    const scrub=k===0&&i>7&&i%5===0, scale=h/pr.h;
+    species[scrub?'hedgerow':['broadleaf','poplar','conifer'][k]]++;
+    const heightScale=scrub?.58:k===1?1.32:1;
     dummy.position.set(x,terrainHeight(x,z)-.06,z);dummy.rotation.set(0,rng()*Math.PI*2,0);
-    dummy.scale.set(scale*(.84+rng()*.33),scale,scale*(.86+rng()*.32));dummy.updateMatrix();
+    dummy.scale.set(scale*(.72+rng()*.46)*(scrub?.85:1),scale*heightScale,scale*(.75+rng()*.44)*(scrub?.88:1));dummy.updateMatrix();
     // Nearby crowns cast shadows, far belt avoids repeated shadow rendering.
     const near=Math.hypot(x,z)<42&&qualityKey!=='mobile';
     onGroundContact(x,z,h*.32,.28);
-    buckets[k][near?0:1].push({matrix:dummy.matrix.clone(),color:new THREE.Color([0xe0e9c5,0xcbd8ae,0xd7dfb4,0xded1ae][i%4])});
+    buckets[k][near?0:1].push({matrix:dummy.matrix.clone(),color:new THREE.Color(k===2?0x9cae91:k===1?0xe0dfbd:[0xd0dfa9,0xc0cfa2,0xe5e2c0,0xb0c191][i%4])});
     triangles+=(pr.trunk.index.count+pr.leaves.index.count)/3;
   });
   proto.forEach((pr,i)=>buckets[i].forEach((items,far)=>{
@@ -160,7 +163,7 @@ export function buildWoodland(scene,{oak,barkD,barkN,qualityKey,seed=2026,onGrou
     if(roadDist(x,z)<8||Math.sin(theta*7+rad*.08)<-.65)continue;
     const sc=.7+horizonRng()*.95;
     dummy.position.set(x,terrainHeight(x,z)-.1,z);dummy.rotation.set(0,horizonRng()*Math.PI*2,0);
-    dummy.scale.set(sc*(.74+horizonRng()*.45),sc,sc);dummy.updateMatrix();
+    const slender=attempt%4===0;dummy.scale.set(sc*(slender?.56:.74+horizonRng()*.45),sc*(slender?1.55:1),sc*(slender?.62:1));dummy.updateMatrix();
     horizon.push({matrix:dummy.matrix.clone(),color:new THREE.Color([0xa3b59b,0xb7c2a8,0xb0bba0][attempt%3])});
   }
   batch(scene,horizonTrunk,barkMat,horizon.map(x=>({matrix:x.matrix})),false);
@@ -186,7 +189,7 @@ export function buildWoodland(scene,{oak,barkD,barkN,qualityKey,seed=2026,onGrou
     }
   }
   batch(scene,hedgeGeo,leafMat,hedges,qualityKey==='desktop');
-  return {horizonTreeCount:horizon.length,horizonTreeTriangles:horizon.length*(horizonGeo.index.count+horizonTrunk.index.count)/3,treeCount:p.length+farItems.length,nearTreeCount:p.length,backgroundTreeCount:farItems.length,treeTriangles:triangles,hedgeCount:hedges.length,hedgeTriangles:hedgeGeo.index.count/3*hedges.length};
+  return {treeSpecies:species,horizonTreeCount:horizon.length,horizonTreeTriangles:horizon.length*(horizonGeo.index.count+horizonTrunk.index.count)/3,treeCount:p.length+farItems.length,nearTreeCount:p.length,backgroundTreeCount:farItems.length,treeTriangles:triangles,hedgeCount:hedges.length,hedgeTriangles:hedgeGeo.index.count/3*hedges.length};
 }
 // Real blade silhouettes instead of black cross-card clumps. Small curved
 // vertex-coloured blades; one reusable low-triangle geometry per profile.
@@ -214,12 +217,12 @@ export function buildMeadow(scene,texture,qualityKey,seed=2026){
   const rng=makeRandom(seed+127), count=qualityKey==='mobile'?2600:qualityKey==='balanced'?5100:8800, items=[],dummy=new THREE.Object3D();
   for(let i=0;i<count*8&&items.length<count;i++){
     let x,z;
-    if(i<count*2&&i%3!==0){const along=(rng()-.5)*100,off=4.8+Math.pow(rng(),1.6)*11.5,side=rng()>.5?1:-1;if(i%2){x=along;z=off*side+Math.sin(x*.042)*1.15;}else{z=along;x=off*side+Math.sin(z*.048)*1.05;}}
+    if(i<count&&i%5===0){const along=(rng()-.5)*90,off=5.1+Math.pow(rng(),1.1)*12.5,side=rng()>.5?1:-1;if(i%2){x=along;z=off*side+Math.sin(x*.042)*1.15;}else{z=along;x=off*side+Math.sin(z*.048)*1.05;}}
     else{x=(rng()-.5)*126;z=(rng()-.5)*126;}
-    if(roadDist(x,z)<4.8||inBuilding(x,z,1.15)||craterMask(x,z)>.2||Math.hypot(x-4,z-4)<5||fieldMask(x,z)>.6||hash(Math.floor(x*.55),Math.floor(z*.55))<.13)continue;
-    const s=.70+rng()*.85;
-    dummy.position.set(x,terrainHeight(x,z)-.02,z);dummy.rotation.set(0,rng()*Math.PI*2,0);dummy.scale.set(s,s*(.64+rng()*.70),s);dummy.updateMatrix();
-    items.push({matrix:dummy.matrix.clone(),color:new THREE.Color([0xd5deb0,0xe1e7c6,0xbecda2,0xd7d8aa][Math.floor(rng()*4)])});
+    if(roadDist(x,z)<4.8||inBuilding(x,z,1.15)||craterMask(x,z)>.2||Math.hypot(x-4,z-4)<5||fieldMask(x,z)>.6||(.58*hash(Math.floor(x*.27),Math.floor(z*.27))+.42*hash(Math.floor(x*.83),Math.floor(z*.83)))<.34)continue;
+    const s=.58+rng()*.97;
+    dummy.position.set(x,terrainHeight(x,z)-.02,z);dummy.rotation.set(0,rng()*Math.PI*2,0);dummy.scale.set(s,s*(.56+rng()*.91),s);dummy.updateMatrix();
+    items.push({matrix:dummy.matrix.clone(),color:new THREE.Color([0xa6b283,0xd7d8ad,0xb6c59c,0xc5b997][Math.floor(rng()*4)])});
   }
   batch(scene,geo,mat,items,false);
   const crops=[], spacing=qualityKey==='mobile'?1.35:qualityKey==='balanced'?1.05:.82;

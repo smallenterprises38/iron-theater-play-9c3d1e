@@ -33,7 +33,7 @@ export function calibrateVehicleMaterials(root){
       mat.envMapIntensity=.27;
       if(mat.color)mat.color.multiply(new THREE.Color(0xe5dfcf));
       const prev=mat.onBeforeCompile;
-      mat.customProgramCacheKey=()=> 'it-v42-vehicle-grime';
+      mat.customProgramCacheKey=()=> 'it-v42-vehicle-grime-v45';
       mat.onBeforeCompile=shader=>{
         prev.call(mat,shader);
         shader.uniforms.itVehicleWorldToRoot=transform;
@@ -55,10 +55,18 @@ float itGrimeNoise(vec2 p){
 float itLevel=(itPartPosition.y-itVehicleMinY)/itVehicleHeight;
 float itStreak=itGrimeNoise(itPartPosition.xz*4.5+vec2(itPartPosition.y*.6));
 float itSpeckle=itGrimeNoise(itPartPosition.xz*22.0+vec2(itPartPosition.y*4.0));
-float itDust=(1.0-smoothstep(.10,.51,itLevel+(itStreak-.5)*.11))*(.16+.29*itStreak);
-float itMud=(1.0-smoothstep(.03,.24,itLevel+(itSpeckle-.5)*.09))*(.20+.26*itSpeckle);
+float itDust=(1.0-smoothstep(.10,.51,itLevel+(itStreak-.5)*.11))*(.24+.38*itStreak);
+float itMud=(1.0-smoothstep(.04,.31,itLevel+(itSpeckle-.5)*.12))*(.35+.40*itSpeckle);
+// Finer root-relative paint grain and dried mud in the running gear;
+ // keep the imported camo and normal maps intact.
+float itPaintGrain=itGrimeNoise(itPartPosition.xz*51.0+vec2(itPartPosition.y*30.0));
+float itScuffed=smoothstep(.70,.94,itGrimeNoise(itPartPosition.xy*18.0+itPartPosition.z*.8))*smoothstep(.54,.91,itPaintGrain);
+diffuseColor.rgb*=.84+.30*itPaintGrain;
+diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.23,.22,.18),itScuffed*.25*(1.0-itMud));
 diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.21,.158,.092),itDust);
-diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.065,.044,.026),itMud);
+diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.085,.062,.037),itMud);
+`).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+roughnessFactor=clamp(roughnessFactor*.85+itPaintGrain*.15+itDust*.14+itMud*.07-itScuffed*.18,.48,1.0);
 `);
       };
       cache.set(orig.uuid,mat);return mat;

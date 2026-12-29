@@ -50,9 +50,9 @@ float itNS=itXZ.x-sin(itXZ.y*0.048)*1.05;
 float itRoadDist=min(abs(itEW),abs(itNS));
 float itScorch=clamp(${craterScorch},0.0,1.0);
 float itCraterCore=clamp(${craterCore},0.0,1.0);
-float itShoulderJitter=(itNoise(itXZ*.64)-.5)*.42+(itNoise(itXZ*.24)-.5)*.22;
+float itShoulderJitter=(itNoise(itXZ*.64)-.5)*1.10+(itNoise(itXZ*.24)-.5)*.83;
 float itExactRoad=(1.0-smoothstep(3.02,3.68,itRoadDist+itShoulderJitter))*(1.0-itCraterCore*.78);
-float itCob=clamp(mix(vSplat.r,itExactRoad,smoothstep(25.0,36.0,length(itXZ))),0.0,1.0);
+float itCob=clamp(mix(vSplat.r,itExactRoad,.65+.35*smoothstep(25.0,36.0,length(itXZ))),0.0,1.0);
 float itMud=clamp(vSplat.g,0.0,1.0)*(1.0-itCob*0.58);
 float itForest=clamp(vSplat.b,0.0,1.0)*(1.0-itCob)*(1.0-itMud*0.50);
 float itRock=clamp(vSplat.a,0.0,1.0)*(1.0-itCob*0.78)*(.76+.23*itNoise(itXZ*.67));
@@ -67,15 +67,24 @@ vec2 itRockUV=itXZ*0.48;
 
 // Calibrated LINEAR reflectances. A bright asphalt constant in V4 overwhelmed
 // the supplied dark aggregate image. Keep the aggregate, use darker binder.
-float itMacro=0.76+itNoise(itXZ*0.055)*0.38+itNoise(itXZ*0.20)*0.18;
-float itPatchGrass=smoothstep(.33,.69,itNoise(itXZ*.24+vec2(-9.0,12.0)));
-float itFieldStrip=0.90+0.12*sin(itXZ.x*4.8+itXZ.y*.49+itNoise(itXZ*.1)*.9);
+// Fractal pasture: damp hollows, worn sandy patches and differently coloured
+// grasses, retaining the supplied photographic albedo at two spatial scales.
+float itBroad=itNoise(itXZ*.058+vec2(11.,-2.));
+float itMeso=itNoise(itXZ*.22+vec2(-9.,12.));
+float itDetailNoise=itNoise(itXZ*.83+vec2(5.,2.));
+float itMacro=.68+itBroad*.54+itMeso*.22;
+float itPatchGrass=smoothstep(.22,.80,itMeso*.72+itBroad*.28);
 vec3 itRawGrass=texture2D(uGrassD,itGrassUV).rgb;
+vec3 itGrassAlt=texture2D(uGrassD,vec2(itXZ.y,-itXZ.x)*.71+vec2(8.7,2.4)).rgb;
 float itGrassLuma=dot(itRawGrass,vec3(.2126,.7152,.0722));
-float itGrassGrain=dot(texture2D(uGrassD,itXZ*1.28+vec2(4.2,-1.7)).rgb,vec3(.2126,.7152,.0722));
-vec3 itGrassCol=mix(vec3(.041,.060,.018),vec3(.082,.112,.032),itPatchGrass);
-itGrassCol*=clamp(.34+itGrassLuma*4.4+itGrassGrain*2.1,.38,1.70)*mix(1.0,itFieldStrip,itMud*.65);
-itGrassCol*=.80+.35*itNoise(itXZ*1.22)+.20*itNoise(itXZ*3.1);
+float itGrassGrain=dot(itGrassAlt,vec3(.2126,.7152,.0722));
+vec3 itGrassCol=mix(vec3(.029,.044,.014),vec3(.087,.113,.035),itPatchGrass);
+itGrassCol*=clamp(.27+itGrassLuma*3.1+itGrassGrain*3.4,.34,1.85);
+itGrassCol=mix(itGrassCol,(itRawGrass*.55+itGrassAlt*.45)*vec3(.81,.88,.53),.38);
+float itBare=smoothstep(.52,.81,.45*itBroad+.37*itMeso+.18*itDetailNoise);
+float itDry=smoothstep(.44,.77,itNoise(itXZ*.10-6.0))*smoothstep(.26,.64,itDetailNoise);
+itGrassCol=mix(itGrassCol,vec3(.110,.090,.042)*(.52+itGrassGrain*2.7),itDry*.66);
+itGrassCol*=.75+.42*itDetailNoise+.22*itNoise(itXZ*3.1);
 vec3 itForestCol=texture2D(uForestD,itForestUV).rgb*vec3(.55,.65,.41);
 itForestCol=mix(itForestCol,itGrassCol*.58,.32);
 vec3 itRawAsphalt=texture2D(uCobbleD,itCobbleUV).rgb;
@@ -83,6 +92,7 @@ float itAggregate=dot(itRawAsphalt,vec3(.2126,.7152,.0722));
 float itAggregateFine=dot(texture2D(uCobbleD,itXZ*2.4+vec2(-2.2,5.1)).rgb,vec3(.2126,.7152,.0722));
 vec3 itAsphaltCol=vec3(.017,.018,.016)+vec3(itAggregate*.30+itAggregateFine*.20);
 vec3 itMudCol=texture2D(uMudD,itMudUV).rgb*vec3(.65,.55,.44);
+itGrassCol=mix(itGrassCol,itMudCol*.85,itBare*.65);
 vec3 itGravelCol=texture2D(uRockD,itRockUV).rgb*vec3(.56,.59,.56);
 float itAsphWear=.64+.52*itNoise(itXZ*.31)+.34*itNoise(itXZ*1.2);
 itAsphaltCol*=itAsphWear;
@@ -92,7 +102,7 @@ float itWorn=abs(itEW)<abs(itNS)?itRuts(itEW,itXZ.x):itRuts(itNS,itXZ.y);
 float itPatch=smoothstep(.52,.73,itNoise(itXZ*.37+vec2(12.,-7.)));
 float itPatch2=smoothstep(.43,.64,itNoise(itXZ*.18-vec2(6.0,7.0)))*smoothstep(.30,.66,itNoise(itXZ*.70));
 float itCrack=max(itFractures(itXZ),itFractures(vec2(itXZ.y*.91,-itXZ.x*.88)+7.1)*.67);
-float itEdgeDirt=smoothstep(2.05,3.49,itRoadDist+itShoulderJitter*1.6)*(.25+.75*itNoise(itXZ*.83));
+float itEdgeDirt=smoothstep(1.38,3.55,itRoadDist+itShoulderJitter*1.6)*(.20+.80*itNoise(itXZ*.83));
 float itTracking=(1.0-smoothstep(7.,15.,length(itXZ)))*itNoise(itXZ*.57)*itWorn;
 itAsphaltCol*=1.0-itWorn*.13-itPatch*.42+itPatch2*.16;
 itAsphaltCol=mix(itAsphaltCol,vec3(.009,.009,.008),itCrack*.62);
@@ -148,7 +158,7 @@ float itWheelRut=max(1.0-smoothstep(.025,.058,abs(itRutPhase-.34)),1.0-smoothste
 itWheelRut*=itHeadland*(1.0-vField.z)*smoothstep(.26,.66,itNoise(itXZ*.12+vec2(12.,9.)))*(1.0-smoothstep(.05,.13,fwidth(itRutPhase)));
 vec3 itFieldCol=(itPlowed*vField.x+itStubble*vField.y+itCrop*vField.z)/max(.001,vField.x+vField.y+vField.z);
 itFieldCol*=1.0-itWheelRut*.27;
-itColor=mix(itColor,itFieldCol*itMacro,smoothstep(.04,.94,itParcel)*.96);
+itColor=mix(itColor,itFieldCol*itMacro,smoothstep(.03,.94,itParcel+(itNoise(itXZ*.8)-.5)*.17*itParcel)*.96);
 
 // Muddy tank track ruts pressed across verges & tracking dirt onto the asphalt
 float itRut=max(itRuts(itEW,itXZ.x)*(1.0-smoothstep(3.4,4.9,abs(itEW))),itRuts(itNS,itXZ.y)*(1.0-smoothstep(3.4,4.9,abs(itNS))))*(1.0-itCob)*0.6;
@@ -159,6 +169,20 @@ float itWet=clamp(smoothstep(0.54,0.78,itNoise(itXZ*0.26))*(itMud*0.72+itRut*0.4
 itColor=mix(itColor,vec3(.087,.057,.032),itRut*(.25+.35*(1.0-itCob)));
 itColor=mix(itColor,vec3(.032,.025,.019),itBlastEdge*.65);
 itColor=mix(itColor,vec3(.014,.012,.009),itCraterCore*.82);
+// Wet hollows and pooled road-margin rainwater, with feathered muddy shores.
+// The water is surface shading, not a second plane or screen-space reflection.
+float itPoolNoise=itNoise(itXZ*1.65+vec2(7.,3.));
+float itPoolSpace=smoothstep(.57,.76,itNoise(itXZ*.24+vec2(14.,-9.)));
+float itPoolSite=max(itCraterCore*.78, itPoolSpace*smoothstep(1.75,2.7,itRoadDist)*(1.0-smoothstep(3.5,5.1,itRoadDist)));
+float itPuddle=smoothstep(.36,.68,itPoolSite+(itPoolNoise-.5)*.19)*(.65+.35*itPoolNoise);
+float itDamp=smoothstep(.15,.55,itPoolSite)*(.55+.45*itPoolNoise);
+itColor=mix(itColor,itColor*vec3(.58,.54,.47),itDamp*.62);
+itColor=mix(itColor,vec3(.025,.037,.039)*(.8+itPoolNoise*.42),itPuddle*.86);
+itWet=max(itWet,itDamp*.75);
+// Broad static irradiance variation evokes broken cloud cover without a
+// new shadow-map pass; deliberately not animated or painted into the assets.
+float itCloudDapple=smoothstep(.21,.76,itNoise(itXZ*.034+vec2(18.,-7.))*.72+itNoise(itXZ*.072)*.28);
+itColor*=mix(.67,1.13,itCloudDapple);
 // Contact at masonry footings and curb lips, baked from exact village layout.
 float itContact=clamp(vGroundContact,0.,.60);
 diffuseColor.rgb*=itColor*(1.0-itWet*0.22)*(1.0-itContact*.65);
@@ -181,7 +205,7 @@ vec3 itNGrass=texture2D(uGrassN,itGrassUV).xyz*2.0-1.0;
 vec3 itNCob=texture2D(uCobbleN,itCobbleUV).xyz*2.0-1.0;
 float itCobDetail=clamp(itCob+itRock*0.45,0.0,1.0);
 vec3 itDetail=normalize(mix(itNGrass,itNCob,itCobDetail));
-float itDetailFade=(1.0-smoothstep(22.0,78.0,length(vViewPosition)))*(1.0-itWet*0.45);
+float itDetailFade=(1.0-smoothstep(22.0,78.0,length(vViewPosition)))*(1.0-itWet*0.45)*(1.0-itPuddle*.98);
 float itStrength=uNormalStrength*itDetailFade*(1.0-itMud*0.35-itForest*0.20)*mix(1.0,0.43,itCob);
 vec3 itViewX=mat3(viewMatrix)*vec3(1.0,0.0,0.0);
 vec3 itTangent=normalize(itViewX-normal*dot(normal,itViewX)+vec3(0.00001));
@@ -197,6 +221,7 @@ float itRough=mix(clamp(itARM.g,0.72,0.98),0.52,itWet*0.55);
 roughnessFactor=clamp(max(roughnessFactor*0.72,0.0)+itRough*0.28,0.62,0.98);
 roughnessFactor=mix(roughnessFactor,0.92,itCob);
 roughnessFactor=mix(roughnessFactor,0.96,itScorch*0.65);
+roughnessFactor=mix(roughnessFactor,.24,itPuddle*.94);
 `;
 const AO = `
 #include <aomap_fragment>
@@ -213,7 +238,7 @@ function replaceOnce(source, needle, replacement, label) {
 
 export function attachTerrainMaterial(material, textures, profile) {
   const useArm = Boolean(profile.arm && textures.grassA && textures.forestA && textures.cobbleA && textures.mudA && textures.rockA);
-  material.customProgramCacheKey = () => `it-terrain-v43-${useArm ? 'arm' : 'lite'}`;
+  material.customProgramCacheKey = () => `it-terrain-v43-v45-${useArm ? 'arm' : 'lite'}`;
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, {
       uGrassD: { value: textures.grassD }, uForestD: { value: textures.forestD },

@@ -70,7 +70,7 @@ if(output){
   const {exportScene}=await import('./v4_static_export.mjs');
   await exportScene(data.scene,data.camera,output);
 }
-if(stats.artRevision==='4.4'){
+if(['4.4','4.5'].includes(stats.artRevision)){
   const {inspectSmokeSightlines}=await import('./v44_visibility.mjs');
   data.camera.aspect=({desktop:1280/720,balanced:1024/768,mobile:852/393})[quality];data.camera.updateProjectionMatrix();
   for(const name of ['tank','squad']){
@@ -80,12 +80,27 @@ if(stats.artRevision==='4.4'){
     if(sight.clearColumns.length<(quality==='desktop'?2:1)||sight.ruinClear<1)throw new Error('V4.4 smoke occlusion regression: '+JSON.stringify(sight));
   }
 }
+if(stats.artRevision==='4.5'){
+  const seen=new Set(),positions=new Set();let grounded=true,shots=0, maxRecoil=0;
+  for(let i=0;i<80;i++){
+    demo.stepAndRender(.125);
+    const poses=demo.getVisualDiagnostics().poses;seen.add(poses[0].state);positions.add(poses[0].position.map(x=>x.toFixed(2)).join(','));
+    for(const p of poses){
+      if(!p.hips.every(Number.isFinite)||!p.head.every(Number.isFinite)||p.feet.some(f=>!f.every(Number.isFinite)))grounded=false;
+      shots=Math.max(shots,p.shots);maxRecoil=Math.max(maxRecoil,p.recoil);
+    }
+    const kneel=poses[1],prone=poses[2],lean=poses[3];
+    if(kneel.hips[1]-kneel.position[1]>.58 || prone.head[1]-prone.position[1]>.55 || lean.head[1]-lean.position[1]<1.35)grounded=false;
+  }
+  if(!grounded||seen.size!==3||positions.size<10||shots===0||maxRecoil<=0||stats.infantryGearParts<4||Object.values(stats.treeSpecies).some(n=>n<1))throw Error('V45 motion QA failed '+JSON.stringify({seen:[...seen],positions:positions.size,grounded,shots,maxRecoil}));
+  console.log('V45 motion QA PASS '+JSON.stringify({states:[...seen],positions:positions.size,grounded,shots,maxRecoil,species:stats.treeSpecies}));
+}
 const beforeDamage=demo.getStats();
 if(!demo.triggerDestruction()||demo.triggerDestruction()||demo.getStats().ruinedBuildings!==2)throw new Error('V4 structure state swap failed');
 demo.triggerSalvo();demo.stepAndRender(.035);
 const after=demo.getStats();
 if(after.debris>after.debrisLimit||after.particles>after.particleLimit||after.buildings!==beforeDamage.buildings)throw new Error('V4 combat effects budget failed');
-if(['4.3','4.4'].includes(beforeDamage.artRevision)){
+if(['4.3','4.4','4.5'].includes(beforeDamage.artRevision)){
   if(beforeDamage.architectureStyles!==8||beforeDamage.dormers!==3||beforeDamage.porches!==2||beforeDamage.distantSmokeColumns!==3||beforeDamage.ruinSmokePuffs!==({desktop:12,balanced:9,mobile:6}[quality])||after.cannonFlashActive<1)throw new Error('V4.3 presentation stats failed '+JSON.stringify(after));
   demo.stepAndRender(.27);
   if(demo.getStats().cannonFlashActive!==0)throw new Error('V4.3 cannon flash did not expire');
