@@ -259,7 +259,7 @@ roughnessFactor=clamp(max(roughnessFactor*0.72,0.0)+itRough*0.28,0.62,0.98);
 roughnessFactor=mix(roughnessFactor,0.92,itCob);
 roughnessFactor=mix(roughnessFactor,0.96,itScorch*0.65);
 roughnessFactor=mix(roughnessFactor,.24,itPuddle*.94);
-roughnessFactor=mix(roughnessFactor,.34,itPuddle*.95);
+roughnessFactor=mix(roughnessFactor,.30,itPuddle*.95);
 `;
 const AO = `
 #include <aomap_fragment>
@@ -299,7 +299,7 @@ export function attachTerrainMaterial(material, textures, profile) {
     shader.fragmentShader = replaceOnce(shader.fragmentShader, '#include <roughnessmap_fragment>', ROUGHNESS, 'roughnessmap_fragment');
     shader.fragmentShader = replaceOnce(shader.fragmentShader, '#include <normal_fragment_maps>', NORMAL, 'normal_fragment_maps');
     shader.fragmentShader = replaceOnce(shader.fragmentShader, '#include <aomap_fragment>', AO, 'aomap_fragment');
-    if(shader.fragmentShader.includes('#include <opaque_fragment>'))shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>','outgoingLight=mix(outgoingLight,itMutedSky*.20,itPuddle*(.025+.075*itFresnel));\n#include <opaque_fragment>');
+    if(shader.fragmentShader.includes('#include <opaque_fragment>'))shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>','outgoingLight=mix(outgoingLight,itMutedSky*.25,itPuddle*(.036+.095*itFresnel));\n#include <opaque_fragment>');
   };
   return material;
 }

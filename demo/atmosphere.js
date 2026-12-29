@@ -1,3 +1,4 @@
+import {sampleSmokePlume} from './smoke-plume.js';
 import * as THREE from 'three';
 import { makeRandom } from './render-quality.js';
 import { terrainHeight } from './slice-layout.js';
@@ -39,7 +40,7 @@ export function makeBattleSky(profile='desktop',seed=2026){
   const cumulus=(lon,sy,n2,n3)=>{
     if(sy<-.01||sy>.56)return [0,0];
     const sector=Math.floor((lon+Math.PI)/sectorWidth),edgeNoise=(n2-.5)*.25+(n3-.5)*.11;
-    let coverage=0,light=0;
+    let remaining=1,lightSum=0,weightSum=0;
     for(let n=-1;n<=1;n++){
       const group=cloudGroups[(sector+n+sectorCount)%sectorCount];if(!group.enabled)continue;
       let dx=lon-group.center;dx-=Math.round(dx/(2*Math.PI))*2*Math.PI;
@@ -49,9 +50,9 @@ export function makeBattleSky(profile='desktop',seed=2026){
         density=Math.max(density,1-x*x-y*y);
       }
       const c=sm(-.04,.135,density+edgeNoise)*sm(group.base-.022,group.base+.008,sy);
-      if(c>coverage){coverage=c;light=sm(group.base+.005,group.base+.22,sy);}
+      remaining*=1-c;lightSum+=c*sm(group.base+.005,group.base+.22,sy);weightSum+=c;
     }
-    return [coverage,light];
+    return [1-remaining,weightSum>0?lightSum/weightSum:0];
   };
   const data=new Uint8Array(width*height*4);
   for(let y=0;y<height;y++){
@@ -80,7 +81,8 @@ export function makeBattleSky(profile='desktop',seed=2026){
       const bank=sm(.50,.555,deck+.018)*band*lowBank;
       const wisps=Math.max(billow*low,bank);
       const [cumulusAlpha,cumulusHeight]=cumulus(lon,sy,n2,n3);
-      const cloud=Math.max(wisps*(.66+.34*sm(.18,.36,sy)),cumulusAlpha);
+      const deckAlpha=wisps*(.66+.34*sm(.18,.36,sy));
+      const cloud=1-(1-deckAlpha)*(1-cumulusAlpha);
       // Directional depth: shadow from a larger cloud mass as well as local
       // scallops, with a warmer rim on the sun-facing side.
       const largeSun=volume((px-.076)*6+21,(sy+.068)*9+13,(pz+.076)*6+54);
@@ -120,13 +122,12 @@ export function makeHorizonSmoke(scene,map,profile='desktop',seed=2026){
   }
   function update(seconds){
     for(const p of puffs){
-      const t=(p.phase+seconds*.025)%1,s=7.5+13.0*t;
-      p.sprite.position.set(p.x-8*t*t+p.offset,p.y+1.5+t*(36+p.i*2),p.z-t*8+p.offset);
-      p.sprite.scale.set(s,s*1.65,1);
-      p.sprite.material.rotation=p.spin+t*.22;
-      p.sprite.material.opacity=smokeFade(t)*.31;
+      const t=(p.phase+seconds*.025)%1,a=sampleSmokePlume(t,p.offset,'horizon');
+      p.sprite.position.set(p.x+a.x,p.y+a.y+t*(p.i*2-2),p.z+a.z);
+      p.sprite.scale.set(a.width,a.width*a.aspect,1);
+      p.sprite.material.rotation=p.spin*.38;
+      p.sprite.material.opacity=a.opacity;
     }
   }
-  function smokeFade(t){return Math.min(1,t*14)*Math.min(1,(1-t)*6);}
   update(0);return {count:puffs.length,columns:sites.length,update};
 }

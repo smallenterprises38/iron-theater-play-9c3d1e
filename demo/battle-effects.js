@@ -1,3 +1,4 @@
+import {sampleSmokePlume} from './smoke-plume.js';
 import * as THREE from 'three';
 import { makeRandom } from './render-quality.js';
 
@@ -101,10 +102,10 @@ export function makeRuinFire(scene,tex,profile,origin,seed=2026,anchors=null){
       const t=(p.phase+seconds*.088)%1;
       // The broken roof is an exhaust opening; wind carries a coherent dark
       // plume west and away from the close-up cameras, into the road gap.
-      const rise=t*10.4,s=2.3+4.4*t;
-      p.sprite.position.set(vent.x-8.5*t*t+p.drift*t,vent.y+rise,vent.z-12*t*t+p.drift*.4);
-      p.sprite.scale.set(s,s*1.47,1);p.sprite.material.rotation=.58+p.spin*.40+t*.43;
-      p.sprite.material.opacity=smooth(0,.095,t)*(1-smooth(.76,1,t))*(.66-.22*t);
+      const a=sampleSmokePlume(t,p.drift,'ruin');
+      p.sprite.position.set(vent.x+a.x,vent.y+a.y,vent.z+a.z);
+      p.sprite.scale.set(a.width,a.width*a.aspect,1);p.sprite.material.rotation=p.spin*.30;
+      p.sprite.material.opacity=a.opacity;
     }
     for(const p of flames){
       const h=.50+.065*Math.sin(seconds*5+p.phase)+.025*Math.cos(seconds*11+p.phase);

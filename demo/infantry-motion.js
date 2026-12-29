@@ -13,7 +13,7 @@ const mix=(a,b,t)=>a+(b-a)*t;
 export function sampleInfantryMotion(cfg,time){
   if(!cfg.pathA)return {x:cfg.x,z:cfg.z,yaw:cfg.yaw,state:cfg.stance,speed:0};
   const t=((time%10)+10)%10;
-  const phases=[[0,1.1,cfg.pathA,cfg.pathA,'watch'],[1.1,3.2,cfg.pathA,cfg.pathB,'walk'],[3.2,5.5,cfg.pathB,cfg.pathB,'watch'],[5.5,6.65,cfg.pathB,cfg.pathC,'rush'],[6.65,8.5,cfg.pathC,cfg.pathC,'watch'],[8.5,10,cfg.pathC,cfg.pathA,'walk']];
+  const phases=[[0,1.1,cfg.pathA,cfg.pathA,'watch'],[1.1,3.2,cfg.pathA,cfg.pathB,'walk'],[3.2,5.5,cfg.pathB,cfg.pathB,'watch'],[5.5,6.25,cfg.pathB,cfg.pathC,'rush'],[6.25,8.5,cfg.pathC,cfg.pathC,'watch'],[8.5,10,cfg.pathC,cfg.pathA,'walk']];
   const [a,b,p,q,state]=phases.find(v=>t<v[1])??phases[0], k=(t-a)/(b-a), s=smooth(k);
   return {x:mix(p[0],q[0],s),z:mix(p[1],q[1],s),yaw:state==='watch'?cfg.yaw:Math.atan2(q[0]-p[0],q[1]-p[1]),state,speed:Math.hypot(q[0]-p[0],q[1]-p[1])*6*k*(1-k)/(b-a)};
 }
@@ -21,7 +21,7 @@ export function resetInfantryPose(unit){
   for(const p of unit.restPose){p.bone.position.copy(p.pos);p.bone.quaternion.copy(p.q);p.bone.scale.copy(p.scale);}
   unit.model.position.copy(unit.modelBase.position);unit.model.quaternion.copy(unit.modelBase.quaternion);
 }
-export function applyInfantryStance(unit,state,time,amount=null){
+export function applyInfantryStance(unit,state,time,amount=null,action=null){
   resetInfantryPose(unit);
   const b=unit.bones, h=b.Hips;if(!h)return;
   const breath=Math.sin(time*2.15+unit.phase);
@@ -35,17 +35,28 @@ export function applyInfantryStance(unit,state,time,amount=null){
     unit.root.updateMatrixWorld(true);
     return;
   }
+  const deep=state!=='prone'&&(action==='cover'||weight>.45);
   const kneel=state==='kneel'||weight>.01,lean=state==='lean';
   const w=kneel?weight:0;
+  const deepWeight=deep?(unit.cfg.pathA?w:Math.max(0,(w-.45)/.55)):0;
   const scale=h.parent.getWorldScale(new THREE.Vector3()).y||.01;
-  h.position.y-=(mix(lean?.12:.09,.47,w)+breath*.006)/scale;
+  h.position.y-=(mix(lean?.12:.09,.47,w)+.30*deepWeight+breath*.006)/scale;
   if(lean){
     h.position.x+=.065/scale*(1-w);
     b.Spine?.rotateZ(-.13*(1-w));
     b.Spine?.rotateX(.10);
   } else if(kneel)b.Spine?.rotateX(.06);
+  if(deepWeight>0&&b.Spine){
+    // Fold forward at the actual spine joint, in the unit's right axis.
+    const worldAxis=new THREE.Vector3(1,0,0).applyQuaternion(unit.root.getWorldQuaternion(new THREE.Quaternion()));
+    const axisH=worldAxis.clone().applyQuaternion(h.parent.getWorldQuaternion(new THREE.Quaternion()).invert());
+    h.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(axisH,.82*deepWeight));
+    unit.root.updateMatrixWorld(true);
+    const axisS=worldAxis.clone().applyQuaternion(b.Spine.parent.getWorldQuaternion(new THREE.Quaternion()).invert());
+    b.Spine.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(axisS,.28*deepWeight));
+  }
   unit.root.updateMatrixWorld(true);
-  const stanceTargets=[['Left',mix(.16,.17,w),mix(.19,.40,w),.13,mix(.80,.78,w),mix(.42,.26,w)],['Right',mix(-.20,-.17,w),mix(-.23,-.38,w),.13,mix(.72,.03,w),mix(.44,.13,w)]];
+  const stanceTargets=[['Left',mix(.16,.17,w),mix(.19,.40,w)-.09*deepWeight,.13,mix(.80,.78,w),mix(.42,.26,w)],['Right',mix(-.20,-.17,w),mix(-.23,-.38,w)+.11*deepWeight,.13,mix(.72,.03,w),mix(.44,.13,w)]];
   for(const [side,x,z,y,pz,py] of stanceTargets){
     const upper=b[side+'UpLeg'],lower=b[side+'Leg'],foot=b[side+'Foot'];if(!upper||!lower||!foot)continue;
     const fq=foot.getWorldQuaternion(new THREE.Quaternion());
@@ -122,14 +133,15 @@ export function chooseInfantryAction(clips,name){
   if(matched.length!==1)throw Error('Expected one infantry animation named '+name+', found '+matched.length);
   return matched[0];
 }
-export function nextActionTime(cfg,now,action){
+export function nextActionTime(cfg,now,action,reloadPhase=null){
   // Seek forward through the actual authored performance; do not fake a
   // state flag. Select strong poses, away from phase boundaries.
+  if(reloadPhase!=null&&(action!=='reload'||reloadPhase<.10||reloadPhase>.9))throw Error('Invalid reload sample phase');
   if(!['aim','fire','reload','walk','rush','cover'].includes(action))throw Error('Unknown action '+action);
   for(let i=5;i<1500;i++){
     const t=now+i*.02,p=sampleInfantryPerformance(cfg,t);
     if(p.action!==action||sampleInfantryPerformance(cfg,t-.075).action!==action||sampleInfantryPerformance(cfg,t+.075).action!==action)continue;
-    if(action==='reload'&&p.reload<.85||action==='cover'&&p.cover<.70||['walk','rush'].includes(action)&&p.speed<.40)continue;
+    if(action==='reload'&&(reloadPhase==null?(p.reloadPhase<.43||p.reloadPhase>.58):Math.abs(p.reloadPhase-reloadPhase)>.025)||action==='cover'&&p.cover<.98||['walk','rush'].includes(action)&&p.speed<(action==='rush'?1.5:.40))continue;
     return t;
   }
   throw Error('Could not seek action '+action);
@@ -140,20 +152,20 @@ export function sampleInfantryPerformance(cfg,time){
   if(cfg.pathA){
     const p=sampleInfantryMotion(cfg,time),t=((time%10)+10)%10;
     let action=p.state==='walk'?'walk':p.state==='rush'?'rush':t<.42?'aim':t<1.10?'fire':t<4.05?'fire':t<5.12?'reload':t<5.5?'aim':t<7.7?'cover':'aim';
-    const cover=action==='cover'?Math.sin(Math.PI*Math.min(1,(t-6.65)/1.05))*.85:0;
-    return {...p,action,cover:Math.max(0,cover),reload:action==='reload'?Math.sin(Math.PI*(t-4.05)/1.07):0};
+    const cover=action==='cover'?smooth(Math.min(1,(t-6.25)/.28))*smooth(Math.min(1,(7.7-t)/.32)):0;
+    return {...p,action,cover:Math.max(0,cover),reload:action==='reload'?Math.sin(Math.PI*(t-4.05)/1.07):0,reloadPhase:action==='reload'?(t-4.05)/1.07:null};
   }
   const t=((time+index*1.67)%12+12)%12;
-  let action='aim',state=cfg.stance,travel=0,speed=0,cover=cfg.stance==='prone'?1:.45,reload=0;
+  let action='aim',state=cfg.stance,travel=0,speed=0,cover=cfg.stance==='prone'?1:.45,reload=0,reloadPhase=null;
   if(t>=1.8&&t<3.6)action='fire';
-  else if(t>=3.6&&t<5.0){action='reload';reload=Math.sin(Math.PI*(t-3.6)/1.4);}
-  else if(t>=5.0&&t<6.2){action='cover';cover=mix(cover,1,smooth((t-5)/1.2));}
-  else if(t>=6.2&&t<7.3){action='cover';cover=1-smooth((t-6.2)/1.1);}
-  else if(t>=7.3&&t<8.05){action=state='rush';travel=smooth((t-7.3)/.75);speed=.85;cover=0;}
-  else if(t>=8.05&&t<9.0){action='cover';travel=1;cover=smooth((t-8.05)/.95);}
+  else if(t>=3.6&&t<5.0){action='reload';reloadPhase=(t-3.6)/1.4;reload=Math.sin(Math.PI*reloadPhase);}
+  else if(t>=5.0&&t<6.2){action='cover';cover=mix(cover,1,smooth(Math.min(1,(t-5)/.35)));}
+  else if(t>=6.2&&t<7.3){action='cover';cover=1-smooth(Math.max(0,(t-6.9)/.4));}
+  else if(t>=7.3&&t<7.68){action=state='rush';const k=(t-7.3)/.38;travel=smooth(k);speed=Math.hypot(...localPaths[index])*6*k*(1-k)/.38;cover=0;}
+  else if(t>=7.68&&t<9.0){action='cover';travel=1;cover=smooth(Math.min(1,(t-7.68)/.34));}
   else if(t>=9.0&&t<9.65){action='aim';travel=1;cover=1-smooth((t-9)/.65);}
   else if(t>=9.65&&t<10.65){action=state='walk';travel=1-smooth(t-9.65);speed=.58;cover=0;}
   else if(t>=10.65)cover=mix(0,cfg.stance==='prone'?1:.45,smooth((t-10.65)/1.35));
   const [dx,dz]=localPaths[index],moving=state==='rush'||state==='walk';
-  return {x:cfg.x+dx*travel,z:cfg.z+dz*travel,yaw:moving?Math.atan2(dx*(state==='walk'?-1:1),dz*(state==='walk'?-1:1)):cfg.yaw,state,action,cover,reload,speed};
+  return {x:cfg.x+dx*travel,z:cfg.z+dz*travel,yaw:moving?Math.atan2(dx*(state==='walk'?-1:1),dz*(state==='walk'?-1:1)):cfg.yaw,state,action,cover,reload,reloadPhase,speed};
 }

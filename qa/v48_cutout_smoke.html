@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>V4.8 alpha-aware normal buffer QA</title><link rel="icon" href="data:,">
+<script type="importmap">{"imports":{"three":"../vendor/three/three.module.min.js"}}</script>
+<body><p id="result">Testing cutout normal buffer…</p>
+<script type="module">
+import * as T from 'three';
+import {installCutoutAwareAO} from '../demo/cutout-ao.js';
+try{
+  const renderer=new T.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});
+  renderer.setSize(64,32);document.body.appendChild(renderer.domElement);
+  const scene=new T.Scene(),camera=new T.OrthographicCamera(-1,1,.5,-.5,.1,10);
+  camera.position.z=3;camera.updateMatrixWorld(true);
+  const tex=new T.DataTexture(new Uint8Array([255,255,255,0,255,255,255,255]),2,1);
+  tex.magFilter=tex.minFilter=T.NearestFilter;tex.needsUpdate=true;
+  const leafMat=new T.MeshStandardMaterial({map:tex,alphaTest:.32,side:T.DoubleSide});
+  const foliage=new T.InstancedMesh(new T.PlaneGeometry(2,1),leafMat,1);foliage.setMatrixAt(0,new T.Matrix4());scene.add(foliage);
+  const decal=new T.Mesh(new T.PlaneGeometry(2,1),new T.MeshBasicMaterial({transparent:true,opacity:.2}));
+  decal.position.z=.2;scene.add(decal);
+  const pass={scene,camera,normalMaterial:new T.MeshNormalMaterial(),renderOverride(){},dispose(){}};
+  installCutoutAwareAO(pass);
+  const target=new T.WebGLRenderTarget(64,32);
+  pass.renderOverride(renderer,pass.normalMaterial,target,0x000000,1);
+  const read=(x)=>{const a=new Uint8Array(4);renderer.readRenderTargetPixels(target,x,16,1,1,a);return [...a];};
+  const hole=read(16),leaf=read(48);
+  const ok=hole.slice(0,3).every(v=>v<4)&&leaf[2]>200&&leaf[0]>80&&foliage.material===leafMat&&decal.visible;
+  window.__CUTOUT_SMOKE__={ok,hole,leaf};
+  renderer.setRenderTarget(null);renderer.render(scene,camera);
+  document.getElementById('result').textContent=JSON.stringify(window.__CUTOUT_SMOKE__);
+  pass.dispose();target.dispose();
+}catch(e){window.__CUTOUT_SMOKE__={ok:false,error:String(e)};console.error(e);}
+</script></body></html>

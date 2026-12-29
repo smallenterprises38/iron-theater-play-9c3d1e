@@ -37,4 +37,13 @@ const [common,body]=shader.fragmentShader.replace(/#include <[^>]+>/g,'').split(
 probes.push({name:'vehicle-local-grime',
   vertex:vert('out vec3 itPartPosition;','itPartPosition=vec3(x,y,0.0);'),
   fragment:start+common+'\nout vec4 fragColor;\nvoid main(){vec4 diffuseColor=vec4(.4,.3,.2,1.);float roughnessFactor=.88;\n'+body+'\nfragColor=diffuseColor+roughnessFactor*.00001;}'});
+const {makeCutoutNormalMaterial}=await import('../demo/cutout-ao.js');
+const cutout=makeCutoutNormalMaterial(new THREE.MeshStandardMaterial({map:new THREE.Texture(),alphaTest:.32}),new THREE.MeshNormalMaterial());
+const cutShader={uniforms:{},vertexShader:THREE.ShaderLib.normal.vertexShader,fragmentShader:THREE.ShaderLib.normal.fragmentShader};
+cutout.onBeforeCompile(cutShader);
+const vDecl=cutShader.vertexShader.match(/varying vec2 itCutoutUV;\nuniform mat3 itCutoutTransform;/)[0];
+const vBody=cutShader.vertexShader.match(/itCutoutUV=\(itCutoutTransform[^;]+;/)[0];
+const fDecl=cutShader.fragmentShader.match(/varying vec2 itCutoutUV;\nuniform sampler2D itCutoutMap;\nuniform float itCutoutAlpha;/)[0];
+const fBody=cutShader.fragmentShader.match(/if\(texture2D\(itCutoutMap[^;]+;/)[0];
+probes.push({name:'V48-alpha-aware-normal-depth',vertex:vstart+vDecl.replace('varying','out')+'\nvoid main(){vec2 uv=vec2(0.5);'+vBody+'gl_Position=vec4(0.,0.,0.,1.);}',fragment:start+fDecl+'\nout vec4 fragColor;void main(){'+fBody+'fragColor=vec4(0.5,0.5,1.,1.);}'});
 process.stdout.write(JSON.stringify(probes));

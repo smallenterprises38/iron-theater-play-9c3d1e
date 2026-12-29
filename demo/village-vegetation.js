@@ -114,7 +114,7 @@ function batch(scene,geometry,mat,items,castShadow){
 export function buildWoodland(scene,{oak,barkD,barkN,qualityKey,seed=2026,onGroundContact=()=>{}}){
   const barkMat=new THREE.MeshStandardMaterial({map:barkD,normalMap:barkN,color:0xc2b7a3,normalScale:new THREE.Vector2(.68,.68),roughness:.96,metalness:0,envMapIntensity:.22});
   const mats=Array.from({length:4},(_,i)=>{
-    const mat=new THREE.MeshStandardMaterial({map:makeFoliageAtlas(i,seed),alphaTest:i===2?.24:.32,alphaToCoverage:true,side:THREE.DoubleSide,roughness:.91,vertexColors:true,color:0xffffff,emissive:0x39402e,emissiveIntensity:.025,envMapIntensity:.22});
+    const mat=new THREE.MeshStandardMaterial({map:makeFoliageAtlas(i,seed),alphaTest:i===2?.24:.32,alphaToCoverage:false,side:THREE.DoubleSide,roughness:.91,vertexColors:true,color:0xffffff,emissive:0x39402e,emissiveIntensity:.025,envMapIntensity:.22});
     mat.onBeforeCompile=shader=>{shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_begin>','#include <normal_fragment_begin>\nif (!gl_FrontFacing) normal = -normal;');};
     mat.customProgramCacheKey=()=> 'it-v47-foliage-normal';return mat;
   });

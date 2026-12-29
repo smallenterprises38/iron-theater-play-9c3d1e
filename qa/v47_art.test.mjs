@@ -42,7 +42,7 @@ test('V47 reflection capped, independent damp margins, textured asphalt & field 
   for(const p of Object.values(PROFILES)){
     const mat=attachTerrainMaterial(new THREE.MeshStandardMaterial(),tex,p);
     const s={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};mat.onBeforeCompile(s);
-    for(const text of ['itBasin(','itMutedSky*.20','(.025+.075*itFresnel)','itDamp*.70','itAggregateBreakup','itShoulderGrit','itHeadlandScuff'])assert.ok(s.fragmentShader.includes(text),text);
+    for(const text of ['itBasin(','itMutedSky*.25','(.036+.095*itFresnel)','itDamp*.70','itAggregateBreakup','itShoulderGrit','itHeadlandScuff'])assert.ok(s.fragmentShader.includes(text),text);
     assert.ok(!s.fragmentShader.includes('itPuddleReflection*.78'));
     assert.equal((s.fragmentShader.match(/itBasin\(/g)||[]).length,PUDDLE_SITES.length+1);
   }
